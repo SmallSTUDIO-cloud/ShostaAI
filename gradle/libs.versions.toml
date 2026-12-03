@@ -1,6 +1,7 @@
 [versions]
 # Toolchain versions are aligned with the ones proven to work together in
 # llama.cpp's official Android example at the pinned revision (2026-12).
+# AGP 8.13.2 is the last 8.x line; it is tested only up to compileSdk 36.
 agp = "8.13.2"
 kotlin = "2.3.0"
 
@@ -10,8 +11,13 @@ activity-compose = "1.12.2"
 lifecycle = "2.8.7"
 coroutines = "1.8.1"
 
-# Compose (BOM-managed)
-compose-bom = "2026.09.00"
+# Compose (BOM-managed).
+# 2026.06.01 = Compose 1.11.4 / Material3 1.4.0 - the newest BOM whose AAR
+# metadata (minCompileSdk 35, minAGP 8.6.0) builds on AGP 8.13.2 +
+# compileSdk 36. Compose 1.12 (BOM 2026.08.00+) declares minCompileSdk 37
+# and minAndroidGradlePluginVersion 9.1.0 and CANNOT build on this toolchain
+# (it fails :app:checkDebugAarMetadata). Revisit when migrating to AGP 9.
+compose-bom = "2026.06.01"
 
 # Testing
 junit = "4.13.2"
