@@ -10,6 +10,12 @@ name: Publish APK (GitHub Release)
 
 on:
   workflow_dispatch:
+  # Self-trigger: running this file's own push registers the workflow and
+  # builds/publishes immediately. (workflow_dispatch alone only works once
+  # the file is merged into the default branch.)
+  push:
+    branches: [arena/**, ci/**]
+    paths: [".github/workflows/publish-apk.yml"]
 
 permissions:
   contents: write
@@ -82,8 +88,6 @@ jobs:
           Wi-Fi recommended). The model is stored in shared storage you pick
           and survives app uninstall.
           NOTES
-          # strip the leading indentation from the heredoc above
-          sed -i 's/^          //' release-notes.md
           gh release delete prototype-latest --cleanup-tag --yes 2>/dev/null || true
           gh release create prototype-latest \
             app/build/outputs/apk/release/*.apk \
