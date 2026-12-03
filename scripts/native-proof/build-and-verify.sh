@@ -25,6 +25,10 @@ VENV="$ROOT/.native-proof/venv"
     exit 2
 }
 
+# Self-contained: make sure the vendored patches (ARMv7 fp16 guard) are
+# applied to the submodule working tree before configuring. Idempotent.
+bash "$ROOT/scripts/apply-patches.sh"
+
 case "$ARCH" in
     armv7)
         TRIPLE="arm-linux-musleabihf"; CPU="arm"

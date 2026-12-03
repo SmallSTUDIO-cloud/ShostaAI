@@ -46,6 +46,23 @@ jobs:
           ./gradlew --no-daemon --stacktrace \
             :app:compileDebugKotlin :app:compileDebugUnitTestKotlin 2>&1 | tee kotlin-check.log
 
+      - name: Surface errors as annotations (log blobs are not always fetchable)
+        if: always()
+        run: |
+          if [ ! -f kotlin-check.log ]; then echo "no log produced"; exit 0; fi
+          # Kotlin compiler errors (e: ...) and dependency/resolution failures,
+          # each as a ::error:: annotation so they are visible via the API.
+          grep -E '^e: ' kotlin-check.log | head -60 | while IFS= read -r line; do
+            echo "::error title=kotlin::${line}"
+          done
+          grep -n -A6 -E "What went wrong|Could not resolve|requires .*compile|FAILURE: Build failed" kotlin-check.log \
+            | head -80 | while IFS= read -r line; do
+              echo "::warning title=gradle::${line}"
+            done
+          tail -40 kotlin-check.log | while IFS= read -r line; do
+            echo "::notice title=log-tail::${line}"
+          done
+
       - name: Upload kotlin-check log
         if: always()
         uses: actions/upload-artifact@v4
