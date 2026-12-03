@@ -295,7 +295,7 @@ private fun ModelGatePanel(
         Spacer(Modifier.height(18.dp))
         Text(
             when (state.phase) {
-                ModelPhase.Error -> "Model error"
+                is ModelPhase.Error -> "Model error"
                 ModelPhase.NotInstalled -> "Set up your AI brain"
                 else -> "Preparing Shosta AI…"
             },

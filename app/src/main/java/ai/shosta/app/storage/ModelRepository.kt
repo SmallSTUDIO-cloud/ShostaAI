@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.os.ParcelFileDescriptor
-import android.os.StatFs
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Log
@@ -86,11 +85,10 @@ class ModelRepository(private val context: Context) {
     val permissionLostHint: Boolean get() = prefs.getBoolean(KEY_PERMISSION_LOST, false)
 
     fun hasPersistedPermission(uri: Uri): Boolean =
-        resolver.persistedUriPermissions.any {
-            it.uri.toString() == uri.toString() &&
-                (it.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) != 0
-        }
+        // UriPermission's grant flags are not part of the public API; the mere
+        // existence of a persisted permission for this URI means takePersistable-
+        // UriPermission succeeded earlier, which is what we need to know.
+        resolver.persistedUriPermissions.any { it.uri.toString() == uri.toString() }
 
     /** Cheap accessibility probe: persisted permission + the file can be opened. */
     fun modelUriStillAccessible(uri: Uri): Boolean {
@@ -200,11 +198,15 @@ class ModelRepository(private val context: Context) {
         return sb.toString()
     }
 
-    /** Best-effort free space on the volume that hosts shared storage. */
+    /**
+     * Best-effort free space on the volume that hosts shared storage.
+     * File.getUsableSpace() (public, long-valued) is used because
+     * StatFs.availableBytesLong is not part of the public SDK.
+     */
     fun availableStorageBytes(): Long = try {
         @Suppress("DEPRECATION")
-        val path = Environment.getExternalStorageDirectory()
-        StatFs(path.absolutePath).availableBytesLong.coerceAtLeast(0L)
+        val shared = Environment.getExternalStorageDirectory()
+        shared.usableSpace.coerceAtLeast(0L)
     } catch (e: Exception) {
         -1L
     }
