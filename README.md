@@ -7,8 +7,26 @@ is produced by llama.cpp/GGML on the phone's CPU.
 > **Status:** Phase 1 (native inference compatibility proof) **complete** for
 > both required ABIs — see [docs/phase1-native-proof.md](docs/phase1-native-proof.md).
 > App phases 2–6 (skeleton, storage, downloader, loading, chat UI) are
-> implemented in this repository and build in CI; phase 7 (device testing on
-> the target hardware) is the remaining validation step.
+> implemented and **CI-green** (2026-12-03, run
+> [#47157758759](https://github.com/SmallSTUDIO-cloud/ShostaAI/actions/runs/47157758759)):
+> model-spec verification, ARMv7+ARM64 cross-build proofs, Kotlin compile
+> check, unit tests, and the universal APK/AAB build with embedded-ELF ABI
+> verification all pass. Phase 7 (runtime device testing on the Galaxy M02s
+> and an ARM64 device) is the remaining validation step.
+
+## Verified toolchain matrix (CI-proven)
+
+| Component | Version | Why |
+|---|---|---|
+| Gradle | 8.14.3 | proven with AGP 8.13.2 (upstream llama.cpp example) |
+| AGP | 8.13.2 | last 8.x line; tested to compileSdk 36 |
+| Kotlin | 2.3.0 | ≥ 2.1.20 floor of Compose 1.11+ |
+| compileSdk / targetSdk | 36 | AGP 8.x maximum; API 37 needs AGP 9 |
+| minSdk | 26 | Android 8.0 — covers the Galaxy M02s (API 31) with margin |
+| NDK | 29.0.13113456 | builds **both** armeabi-v7a and arm64-v8a |
+| CMake | 3.31.6 | version proven with AGP 8.13.2 upstream |
+| Compose BOM | 2026.06.01 | Compose 1.11.4 / Material3 1.4.0 — newest BOM whose AAR metadata (minCompileSdk 35, minAGP 8.6.0) builds on AGP 8.x. Compose 1.12 (BOM 2026.08.00+) declares minCompileSdk 37 + minAGP 9.1.0 and fails `checkDebugAarMetadata` here. |
+| llama.cpp | `d4adfb4` (submodule) | + vendored ARMv7 fp16 patch |
 
 ## The model (exact, non-negotiable)
 
@@ -250,9 +268,12 @@ emulator) — to be executed and recorded in `docs/`:
   any store distribution.
 - Model licensing: Qwen3.5-2B GGUF files are downloaded by the user directly
   from Hugging Face; review the model's license terms before any redistribution.
-- Kotlin/JVM code in this workspace has not been compiled locally (no JDK in
-  the build sandbox); CI is the compiler of record for the app module, and the
-  native code was compile-verified for both ABIs (docs/phase1-native-proof.md).
+- The development sandbox for this workspace has no JDK/Android SDK, so the
+  app module was never compiled locally; CI is the compiler of record. As of
+  run #47157758759 everything compiles, unit tests pass, and the packaged
+  universal APK is verified to contain both ABIs' `libshosta_ai.so` with the
+  correct ELF machine types. What has *not* happened yet: running the model on
+  real ARM hardware (phase 7).
 
 ## License notes
 

@@ -106,6 +106,26 @@ The full static link into `libshosta_ai.so` happens in the Gradle/NDK build
   produces the shipped `libshosta_ai.so` per ABI (verified via
   `scripts/verify-apk-ab.py`).
 
+## Shipping build status (NDK, CI-verified 2026-12-03)
+
+The zig proofs above establish source-level ISA compatibility. The **shipping**
+build goes through the Android NDK and is verified by CI on every push
+(`.github/workflows/android.yml`):
+
+- `:app:buildCMakeDebug[armeabi-v7a]`, `[arm64-v8a]` and the Release variants
+  compile the pinned llama.cpp **statically** (BUILD_SHARED_LIBS=OFF) and link
+  it together with `shosta_engine.cpp` / `shosta_jni.cpp` into a single
+  `libshosta_ai.so` per ABI (CMake 3.31.6, NDK 29.0.13113456).
+- `scripts/verify-apk-ab.py` (CI step) opens the built universal APK and
+  confirms `lib/armeabi-v7a/libshosta_ai.so` has ELF `e_machine 0x28` and
+  `lib/arm64-v8a/libshosta_ai.so` has `e_machine 0xb7`.
+- Unit tests (model-spec guard) pass.
+
+One real-NDK gotcha recorded here for future JNI work: the NDK's C++
+`JavaVM::AttachCurrentThread` takes `JNIEnv**` while `JavaVM::GetEnv` takes
+`void**` — a hand-written `jni.h` stub that "normalizes" both to `void**`
+compiles locally but fails against the real header.
+
 ## Follow-ups recorded from this phase
 
 1. Upstream PR #25119 is still open — re-validate or drop the vendored patch
