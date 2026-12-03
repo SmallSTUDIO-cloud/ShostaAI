@@ -1,0 +1,268 @@
+package ai.shosta.app.ui
+
+import ai.shosta.app.ModelConfig
+import ai.shosta.app.download.humanBytes
+import ai.shosta.app.viewmodel.ModelManagerViewModel
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+/**
+ * The "small settings menu": inference tuning (context length, threads,
+ * thinking), a live-ish diagnostics readout, and model management.
+ *
+ * Inference settings persist and take effect on the next model load; the
+ * memory/stats readout reflects the model currently resident in memory.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsSheet(
+    vm: ModelManagerViewModel,
+    onDismiss: () -> Unit,
+    onPickFolder: () -> Unit,
+    onPickModelFile: () -> Unit,
+) {
+    val state by vm.state.asComposeState()
+    val settings by vm.settings.asComposeState()
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    // Diagnostics are computed when the sheet opens (and on demand).
+    var diagNonce by rememberSaveable { mutableStateOf(0) }
+    val diagnostics = remember(diagNonce, state.isModelLoaded) {
+        buildString {
+            if (state.isModelLoaded) {
+                appendLine(vm.memoryText())
+                appendLine()
+                appendLine(vm.generationStatsText())
+                appendLine()
+                appendLine("Model load time: ${vm.loadTimeText()}")
+                appendLine("Temperature: ${vm.temperatureText()}")
+            } else {
+                appendLine("No model resident in memory.")
+            }
+        }.trim()
+    }
+
+    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp)
+                .padding(bottom = 28.dp),
+        ) {
+            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            Text(
+                "Inference changes apply on the next model load.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(16.dp))
+
+            // ------------------------------------------------ inference --
+            SettingsSection("Inference")
+
+            Text("Context length: ${settings.nCtx} tokens", fontWeight = FontWeight.Medium)
+            var ctxDrag by rememberSaveable(settings.nCtx) { mutableFloatStateOf(settings.nCtx.toFloat()) }
+            Slider(
+                value = ctxDrag,
+                onValueChange = { ctxDrag = it },
+                onValueChangeFinished = { vm.setContextLength(ctxDrag.toInt()) },
+                valueRange = 512f..4096f,
+                steps = 13, // 256-token increments
+            )
+            Text(
+                "4 GB devices: 1024 keeps a healthy safety margin; 2048 works but the KV " +
+                    "cache grows with context. Watch the memory readout below - these are " +
+                    "measurements on your device, not promises.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Text("Threads: ${settings.nThreads}", fontWeight = FontWeight.Medium)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (v in 1..4) {
+                    TextButton(
+                        onClick = { vm.setThreads(v) },
+                        enabled = v != settings.nThreads,
+                        modifier = Modifier.weight(1f),
+                    ) { Text(v.toString()) }
+                }
+            }
+            Text(
+                "8 little Cortex-A53 cores: 3-4 threads is typically best. " +
+                    "Fewer threads run cooler; more threads run faster.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Thinking mode", fontWeight = FontWeight.Medium)
+                    Text(
+                        "The model emits its reasoning before the answer - slower but more " +
+                            "thorough. Output never leaves the device either way.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.enableThinking,
+                    onCheckedChange = { vm.setEnableThinking(it) },
+                )
+            }
+            Spacer(Modifier.height(18.dp))
+
+            // -------------------------------------------------- model ----
+            SettingsSection("Model")
+            InfoRow("Model", ModelConfig.DISPLAY_NAME)
+            InfoRow("File", ModelConfig.FILE_NAME)
+            InfoRow("Download size", "~${String.format("%.2f", ModelConfig.APPROX_SIZE_GB)} GB")
+            val tree = remember(diagNonce) { vm.savedTreeUriString() }
+            InfoRow(
+                "Stored in",
+                if (tree != null) "your chosen folder\n(survives uninstall)" else "not selected yet",
+            )
+            val free = remember(diagNonce) { vm.availableStorageBytes() }
+            if (free >= 0) InfoRow("Free storage", humanBytes(free))
+            Spacer(Modifier.height(6.dp))
+
+            TextButton(onClick = onPickModelFile) {
+                Icon(
+                    painter = painterResource(ai.shosta.app.R.drawable.ic_folder_search),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Find / re-register existing brain")
+            }
+            TextButton(onClick = onPickFolder) {
+                Icon(
+                    painter = painterResource(ai.shosta.app.R.drawable.ic_refresh),
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Change storage folder")
+            }
+            if (state.isModelLoaded) {
+                TextButton(onClick = {
+                    onDismiss()
+                    vm.reloadModel() // frees native memory, then reloads
+                }) {
+                    Text("Free memory (unload + reload)", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+
+            // ------------------------------------------------ diagnostic -
+            SettingsSection("Diagnostics")
+            Surface2 {
+                Text(
+                    diagnostics,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            TextButton(
+                onClick = { diagNonce++ },
+                enabled = state.isModelLoaded,
+            ) { Text("Refresh readout") }
+            val sysInfo = remember(diagNonce) { vm.systemInfoText() }
+            Text(
+                sysInfo,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            )
+            Spacer(Modifier.height(18.dp))
+
+            // ------------------------------------------------- privacy ---
+            SettingsSection("Privacy")
+            Text(
+                "Offline-first: no account, no analytics, no ads, no cloud. The network " +
+                    "permission exists only to download the model file. Once installed, " +
+                    "chatting works in airplane mode and nothing you type ever leaves " +
+                    "this device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(22.dp))
+            Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Done") }
+        }
+    }
+}
+
+@Composable
+private fun Surface2(content: @Composable () -> Unit) {
+    androidx.compose.material3.Surface(
+        tonalElevation = 2.dp,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp)) { content() }
+    }
+}
+
+@Composable
+private fun SettingsSection(title: String) {
+    Text(
+        title,
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(bottom = 8.dp),
+    )
+}
+
+@Composable
+private fun InfoRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(
+            label,
+            Modifier.width(120.dp),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            value,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}

@@ -1,0 +1,224 @@
+package ai.shosta.app.engine
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Thrown for every native inference failure (load errors, decode errors,
+ * invalid state). The message always contains a human-readable cause; when
+ * available it includes the tail of llama.cpp's internal log.
+ */
+class ShostaEngineException(message: String) : Exception(message)
+
+/** Callback interface invoked (on the loading thread) with 0..1 load progress. */
+fun interface LoadProgressListener {
+    fun onProgress(value: Float)
+}
+
+/** Inference parameters. Defaults are conservative for low-RAM ARMv7 devices. */
+data class EngineParams(
+    val nCtx: Int = 1024,
+    val nThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
+    val nBatch: Int = 256,
+    val maxNewTokens: Int = 512,
+    val temp: Float = 0.7f,
+    val topK: Int = 20,
+    val topP: Float = 0.9f,
+    val enableThinking: Boolean = false,
+)
+
+/** One generation step: a token piece plus terminal flags. */
+data class GenStep(val token: String, val done: Boolean, val aborted: Boolean)
+
+/** Result of starting a conversation turn. */
+data class TurnStart(val trimmed: Boolean)
+
+/** Process memory snapshot (parsed from /proc/self/status by the engine). */
+data class MemorySnapshot(
+    val rssKb: Long,
+    val peakKb: Long,
+    val vmSizeKb: Long,
+    val modelFileBytes: Long,
+)
+
+/** Measured generation statistics for the most recent turn. */
+data class GenStats(
+    val tokens: Int,
+    val seconds: Double,
+    val tokensPerSecond: Double,
+    val firstTokenMs: Long,
+    val promptTokens: Long,
+    val kvPositions: Long,
+)
+
+/**
+ * Facade over the native inference engine (libshosta_ai.so).
+ *
+ * Threading contract:
+ *  - loadModel / startTurn / generateNext / clearContext / unload are
+ *    serialized by [mutex] and run on the IO dispatcher (they block).
+ *  - abort() is safe from any thread at any time (native atomic flag +
+ *    ggml abort callback interrupts an in-flight decode).
+ */
+object LlamaEngine {
+
+    init {
+        System.loadLibrary("shosta_ai")
+    }
+
+    private val mutex = Mutex()
+    private var handle: Long = 0
+
+    val isInitialized: Boolean get() = handle != 0L
+    val isModelLoaded: Boolean get() = handle != 0L && nativeIsModelLoaded(handle)
+
+    private fun ensureInit(): Long {
+        if (handle == 0L) {
+            handle = nativeCreate()
+            if (handle == 0L) throw ShostaEngineException("could not allocate the native engine")
+        }
+        return handle
+    }
+
+    /**
+     * Loads the model from an open file descriptor (obtained through the
+     * Storage Access Framework). The native side dups() the descriptor and
+     * keeps it alive for the whole memory-mapped lifetime - the caller may
+     * close its own reference right after this call returns.
+     *
+     * @throws ShostaEngineException on any load failure
+     */
+    suspend fun loadModel(fd: Int, params: EngineParams, listener: LoadProgressListener?) =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val h = ensureInit()
+                nativeLoadModel(
+                    h, fd,
+                    params.nCtx, params.nThreads, params.nBatch,
+                    params.temp, params.topK, params.topP,
+                    params.enableThinking, params.maxNewTokens,
+                    listener,
+                )
+            }
+        }
+
+    /**
+     * Renders [history] (role, content pairs; must end with the newest user
+     * message) through the model's chat template and queues the incremental
+     * tokens for prefill. Reuses the KV / recurrent state when possible.
+     */
+    suspend fun startTurn(history: List<Pair<String, String>>): TurnStart =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val h = ensureInit()
+                val roles = Array(history.size) { history[it].first }
+                val contents = Array(history.size) { history[it].second }
+                when (val r = nativeStartTurn(h, roles, contents)) {
+                    0 -> TurnStart(trimmed = false)
+                    1 -> TurnStart(trimmed = true)
+                    else -> throw ShostaEngineException("failed to start the conversation turn")
+                }
+            }
+        }
+
+    /**
+     * Advances generation by one step (one prefill chunk, or one sampled
+     * token). Returns [GenStep.done] when the turn finished (EOS, output cap,
+     * abort or context budget) and [GenStep.aborted] when the user stopped it.
+     */
+    suspend fun generateNext(): GenStep =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val h = ensureInit()
+                val done = booleanArrayOf(false)
+                val aborted = booleanArrayOf(false)
+                val token = nativeGenerateNext(h, done, aborted) ?: ""
+                GenStep(token = token, done = done[0], aborted = aborted[0])
+            }
+        }
+
+    /** Thread-safe from any thread; does not take the mutex. */
+    fun abort() {
+        val h = handle
+        if (h != 0L) nativeAbort(h)
+    }
+
+    suspend fun clearContext() = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (handle != 0L) nativeClearContext(handle)
+        }
+    }
+
+    suspend fun unload() = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (handle != 0L) {
+                nativeUnload(handle)
+            }
+        }
+    }
+
+    fun memorySnapshot(): MemorySnapshot? {
+        val h = handle
+        if (h == 0L) return null
+        val raw = nativeMemoryInfo(h)
+        val map = raw.lines()
+            .mapNotNull { line ->
+                val idx = line.indexOf('=')
+                if (idx <= 0) null else line.substring(0, idx).trim() to line.substring(idx + 1).trim().toLongOrNull()
+            }
+            .toMap()
+        return MemorySnapshot(
+            rssKb = map["rss_kb"] ?: 0L,
+            peakKb = map["peak_kb"] ?: 0L,
+            vmSizeKb = map["vm_size_kb"] ?: 0L,
+            modelFileBytes = map["model_file_bytes"] ?: 0L,
+        )
+    }
+
+    /** Device/ABI/engine information for the settings screen and test reports. */
+    fun systemInfo(): String = nativeSystemInfo()
+
+    fun stats(): GenStats {
+        val h = handle
+        if (h == 0L) return GenStats(0, 0.0, 0.0, -1, 0, 0)
+        val v = nativeStats(h)
+        return GenStats(
+            tokens = v[0].toInt(),
+            seconds = v[1],
+            tokensPerSecond = v[2],
+            firstTokenMs = v[3].toLong(),
+            promptTokens = v[4].toLong(),
+            kvPositions = v[5].toLong(),
+        )
+    }
+
+    fun loadSeconds(): Double {
+        val h = handle
+        return if (h == 0L) 0.0 else nativeLoadSeconds(h)
+    }
+
+    // -----------------------------------------------------------------------
+    // JNI (see app/src/main/cpp/shosta_jni.cpp). Signatures must stay in sync.
+    // -----------------------------------------------------------------------
+    private external fun nativeCreate(): Long
+    private external fun nativeDestroy(handle: Long)
+    private external fun nativeIsModelLoaded(handle: Long): Boolean
+    private external fun nativeLoadModel(
+        handle: Long, fd: Int,
+        nCtx: Int, nThreads: Int, nBatch: Int,
+        temp: Float, topK: Int, topP: Float,
+        thinking: Boolean, maxNewTokens: Int,
+        listener: LoadProgressListener?,
+    )
+    private external fun nativeStartTurn(handle: Long, roles: Array<String>, contents: Array<String>): Int
+    private external fun nativeGenerateNext(handle: Long, doneOut: BooleanArray, abortedOut: BooleanArray): String?
+    private external fun nativeAbort(handle: Long)
+    private external fun nativeClearContext(handle: Long)
+    private external fun nativeUnload(handle: Long)
+    private external fun nativeMemoryInfo(handle: Long): String
+    private external fun nativeSystemInfo(): String
+    private external fun nativeStats(handle: Long): DoubleArray
+    private external fun nativeLoadSeconds(handle: Long): Double
+}

@@ -1,0 +1,137 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, "arena/**", "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------
+  # Job 1: the model spec (exact repo / file / size / SHA-256) must match
+  # the authoritative Hugging Face metadata. Non-negotiable product spec.
+  # ---------------------------------------------------------------------
+  model-spec:
+    name: Model spec verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify ModelConfig against Hugging Face API
+        run: bash scripts/verify-model-spec.sh
+
+  # ---------------------------------------------------------------------
+  # Job 2: phase-1 native feasibility proof, automated.
+  # Cross-compiles the pinned llama.cpp revision for BOTH required ABIs
+  # (armeabi-v7a via zig arm-linux-musleabihf, arm64-v8a via
+  # aarch64-linux-musl) and verifies the ELF machine types. This is the
+  # same proof performed locally (see docs/phase1-native-proof.md);
+  # it guards against regressions when the submodule or patches change.
+  # ---------------------------------------------------------------------
+  native-proof:
+    name: Native llama.cpp proof (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [armv7, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Apply llama.cpp patches (ARMv7 fp16 guard)
+        run: bash scripts/apply-patches.sh
+
+      - name: Cross-build + ELF verification
+        run: bash scripts/native-proof/build-and-verify.sh ${{ matrix.arch }} 3
+
+      - name: Collect proof logs
+        if: always()
+        run: |
+          mkdir -p native-proof-logs
+          find .native-proof -name "*.log" -exec cp {} native-proof-logs/ \; 2>/dev/null || true
+          ls -la .native-proof/${{ matrix.arch }}/build/bin/ > native-proof-logs/bin-listing-${{ matrix.arch }}.txt 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-proof-${{ matrix.arch }}
+          path: native-proof-logs/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
+  # Job 3: the actual app. Unit tests + universal APK (both ABIs) + AAB,
+  # with embedded-ELF verification of the packaged native libraries.
+  # ---------------------------------------------------------------------
+  app:
+    name: Build Shosta AI (APK + AAB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK + NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36 build-tools;36.0.0 ndk;29.0.13113456
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Apply llama.cpp patches (ARMv7 fp16 guard)
+        run: bash scripts/apply-patches.sh
+
+      - name: Unit tests (model spec guard)
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Assemble universal APK (debug + release) and AAB
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon assembleDebug assembleRelease bundleRelease 2>&1 | tee build.log
+
+      - name: Verify packaged ABIs + ELF machine types in the release APK
+        run: |
+          python3 scripts/verify-apk-ab.py "$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          python3 scripts/verify-apk-ab.py "$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Upload universal APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: shosta-ai-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload AAB (future Play distribution)
+        uses: actions/upload-artifact@v4
+        with:
+          name: shosta-ai-aab
+          path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error

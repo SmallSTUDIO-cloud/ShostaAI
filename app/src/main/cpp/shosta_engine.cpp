@@ -1,0 +1,631 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Shosta AI - native inference engine implementation (see shosta_engine.h).
+//
+// Targets llama.cpp pinned at third_party/llama.cpp (see .gitmodules).
+// Verified API surface: revision d4adfb478e8f217a971686ed37a8cedd7c9cc7dd
+//   - llama_model_load_from_file_ptr(FILE*)   (fd/mmap-based loading)
+//   - llama_process(LLAMA_PROCESS_TYPE_DECODE, llama_batch_ext*)
+//   - common_chat_templates_* (jinja chat templates from llama-common)
+//
+#include "shosta_engine.h"
+
+#include "llama.h"
+#include "chat.h" // common/chat.h - jinja chat-template engine (llama-common)
+
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <mutex>
+#include <thread>
+
+#include <unistd.h>
+#include <sys/stat.h>
+
+#include <cstdarg>
+
+#ifdef __ANDROID__
+#include <android/log.h>
+#define SHOSTA_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "ShostaEngine", __VA_ARGS__)
+#define SHOSTA_LOGW(...) __android_log_print(ANDROID_LOG_WARN, "ShostaEngine", __VA_ARGS__)
+#else
+static inline void shosta_log_nonandroid(int prio, const char *fmt, ...) {
+    (void)prio;
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
+#define SHOSTA_LOGI(...) shosta_log_nonandroid(0, __VA_ARGS__)
+#define SHOSTA_LOGW(...) shosta_log_nonandroid(1, __VA_ARGS__)
+#endif
+
+namespace shosta {
+namespace {
+
+// ---------------------------------------------------------------------------
+// Logging + llama.cpp internal-log capture
+// ---------------------------------------------------------------------------
+std::mutex g_log_mutex;
+std::string g_log_tail;
+
+void append_log_tail(const std::string &s) {
+    std::lock_guard<std::mutex> lk(g_log_mutex);
+    g_log_tail += s;
+    if (g_log_tail.size() > 8192) {
+        g_log_tail.erase(0, g_log_tail.size() - 8192);
+    }
+}
+
+std::string take_log_tail() {
+    std::lock_guard<std::mutex> lk(g_log_mutex);
+    std::string s = g_log_tail;
+    g_log_tail.clear();
+    return s;
+}
+
+void llama_log_cb(enum ggml_log_level level, const char *text, void *) {
+    const char *t = text ? text : "";
+    append_log_tail(t);
+#ifdef __ANDROID__
+    __android_log_print(
+        (level == GGML_LOG_LEVEL_ERROR || level == GGML_LOG_LEVEL_WARN) ? ANDROID_LOG_WARN : ANDROID_LOG_INFO,
+        "llama.cpp", "%s", t);
+#else
+    fprintf(stderr, "%s", t);
+#endif
+}
+
+int64_t now_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+size_t common_prefix_len(const std::vector<int32_t> &a, const std::vector<int32_t> &b) {
+    size_t n = std::min(a.size(), b.size());
+    size_t i = 0;
+    while (i < n && a[i] == b[i]) i++;
+    return i;
+}
+
+std::string token_to_piece_str(const llama_vocab *vocab, int32_t token) {
+    std::vector<char> buf(128);
+    for (int attempt = 0; attempt < 5; attempt++) {
+        int32_t n = llama_token_to_piece(vocab, token, buf.data(), (int32_t)buf.size(), 0, true);
+        if (n >= 0) return std::string(buf.data(), (size_t)n);
+        // Convention: negative return value = -(bytes needed).
+        size_t needed = (size_t)(-n);
+        if (needed <= buf.size()) return ""; // not a sizing issue -> give up
+        buf.resize(std::max(needed * 2, buf.size() * 2));
+    }
+    return "";
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
+
+Engine::Engine() = default;
+Engine::~Engine() { unload(); }
+
+bool Engine::abort_thunk(void *data) {
+    return static_cast<Engine *>(data)->abort_flag_.load(std::memory_order_relaxed);
+}
+
+bool Engine::progress_thunk(float progress, void *user_data) {
+    auto *self = static_cast<Engine *>(user_data);
+    if (self->progress_) self->progress_(progress);
+    return true; // keep loading
+}
+
+bool Engine::load_model(int model_fd, const EngineParams &params,
+                        const std::function<void(float)> &progress,
+                        std::string *err) {
+    auto fail = [&](const std::string &msg) {
+        if (err) *err = msg;
+        return false;
+    };
+
+    if (model_) return fail("model already loaded");
+    if (model_fd < 0) return fail("invalid model file descriptor");
+
+    params_ = params;
+    progress_ = progress;
+    abort_flag_.store(false);
+    kv_dirty_ = false;
+    trimmed_ = false;
+
+    static std::once_flag backend_once;
+    std::call_once(backend_once, [] { llama_backend_init(); });
+    llama_log_set(&llama_log_cb, nullptr);
+
+    const int64_t t0 = now_us();
+
+    // The engine takes its own reference to the descriptor. The caller
+    // (Kotlin/SAF) may close its ParcelFileDescriptor right after this call;
+    // the dup keeps the underlying file alive for the whole mmap lifetime.
+    int dup_fd = dup(model_fd);
+    if (dup_fd < 0) return fail(std::string("dup(model fd) failed: ") + strerror(errno));
+    FILE *f = fdopen(dup_fd, "rb");
+    if (!f) {
+        close(dup_fd);
+        return fail(std::string("fdopen failed: ") + strerror(errno));
+    }
+
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0; // CPU-only inference (spec: no GPU acceleration assumptions)
+    mp.load_mode = LLAMA_LOAD_MODE_MMAP;
+    mp.progress_callback = &Engine::progress_thunk;
+    mp.progress_callback_user_data = this;
+
+    take_log_tail(); // ensure error details below come from THIS attempt only
+    model_ = llama_model_load_from_file_ptr(f, mp);
+    const bool used_mmap = (model_ != nullptr);
+
+    if (!model_) {
+        // Fallback: some SAF providers hand out descriptors that cannot be
+        // mmap'ed (or the data section is not alignment-friendly). Retry with
+        // a plain read from the same descriptor - still zero app-private copies.
+        SHOSTA_LOGW("mmap load failed; retrying with direct read from the same fd");
+        if (fflush(f) != 0 || fseek(f, 0, SEEK_SET) != 0) {
+            std::string tail = take_log_tail();
+            fclose(f);
+            close(dup_fd);
+            return fail("failed to rewind model stream.\n" + tail);
+        }
+        mp.load_mode = LLAMA_LOAD_MODE_NONE;
+        model_ = llama_model_load_from_file_ptr(f, mp);
+    }
+
+    if (!model_) {
+        std::string tail = take_log_tail();
+        fclose(f);
+        close(dup_fd);
+        return fail("model load failed (tried memory-mapped load, then direct read).\n"
+                    + (tail.empty() ? std::string("no details from llama.cpp") : tail));
+    }
+
+    load_mode_used_ = used_mmap
+        ? "mmap (zero-copy from shared storage)"
+        : "direct read (storage provider did not support mmap)";
+    model_fd_ = dup_fd;
+    model_file_ = f;
+
+    if (llama_model_has_encoder(model_)) {
+        unload();
+        return fail("this GGUF contains a vision encoder; Shosta AI prototype 001 is text-only");
+    }
+
+    vocab_ = llama_model_get_vocab(model_);
+
+    tmpls_ = common_chat_templates_init(model_, /*chat_template_override=*/"").release();
+    if (!tmpls_) {
+        unload();
+        return fail("failed to initialize the model's chat template");
+    }
+
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx     = (uint32_t)params_.n_ctx;
+    cp.n_batch   = (uint32_t)params_.n_batch;
+    cp.n_ubatch  = (uint32_t)std::min(params_.n_batch, 512);
+    cp.n_threads = params_.n_threads;
+    cp.n_threads_batch = params_.n_threads;
+    cp.abort_callback = &Engine::abort_thunk;
+    cp.abort_callback_data = this;
+
+    ctx_ = llama_init_from_model(model_, cp);
+    if (!ctx_) {
+        std::string tail = take_log_tail();
+        unload();
+        return fail("failed to create the inference context (n_ctx=" + std::to_string(params_.n_ctx)
+                    + ").\nOn low-RAM devices, use a smaller context (e.g. 1024).\n" + tail);
+    }
+
+    mem_ = llama_get_memory(ctx_);
+    batch_ = llama_batch_ext_init(ctx_);
+    if (!batch_) {
+        unload();
+        return fail("failed to allocate the decode batch");
+    }
+
+    load_seconds_ = (now_us() - t0) / 1e6;
+    SHOSTA_LOGI("model loaded in %.2fs (mode: %s, n_ctx=%d, threads=%d)",
+                load_seconds_, load_mode_used_.c_str(), params_.n_ctx, params_.n_threads);
+    if (progress_) progress_(1.0f);
+    return true;
+}
+
+TurnResult Engine::start_turn(const std::vector<Message> &history, std::string *err) {
+    TurnResult r = do_start_turn(history, /*allow_trim=*/true, err);
+    return r;
+}
+
+TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow_trim, std::string *err) {
+    auto fail = [&](const std::string &msg) {
+        if (err) *err = msg;
+        turn_active_ = false;
+        return TurnResult::ERROR;
+    };
+
+    if (!ctx_ || !model_ || !tmpls_) return fail("model not loaded");
+    if (history.empty()) return fail("empty conversation history");
+
+    // If a previous turn was aborted or hit a fatal decode error, the KV /
+    // recurrent state may contain partial data that no longer matches our
+    // bookkeeping. Reset before doing anything else.
+    if (kv_dirty_) {
+        llama_memory_clear(mem_, true);
+        state_tokens_.clear();
+        n_pos_ = 0;
+        kv_dirty_ = false;
+    }
+
+    // Render the full history through the model's embedded jinja chat template.
+    common_chat_templates_inputs inputs;
+    inputs.messages.clear();
+    inputs.messages.reserve(history.size());
+    for (const auto &m : history) {
+        common_chat_msg cm;
+        cm.role = m.role;
+        cm.content = m.content;
+        inputs.messages.push_back(std::move(cm));
+    }
+    inputs.add_generation_prompt = true;
+    inputs.use_jinja = true;
+    inputs.enable_thinking = params_.enable_thinking;
+    inputs.reasoning_format = COMMON_REASONING_FORMAT_NONE;
+    inputs.now = std::chrono::system_clock::now();
+
+    common_chat_params cp = common_chat_templates_apply(tmpls_, inputs);
+    const std::string prompt = cp.prompt.str();
+    if (prompt.empty()) return fail("chat template produced an empty prompt");
+
+    // Tokenize. Special tokens inside the rendered template must be parsed;
+    // BOS/EOS must NOT be added automatically - the template controls them.
+    int32_t ntok = -llama_tokenize(vocab_, prompt.data(), (int32_t)prompt.size(),
+                                   nullptr, 0, /*add_special=*/false, /*parse_special=*/true);
+    if (ntok <= 0) return fail("tokenization failed (code " + std::to_string(ntok) + ")");
+
+    std::vector<int32_t> toks((size_t)ntok);
+    if (llama_tokenize(vocab_, prompt.data(), (int32_t)prompt.size(),
+                       toks.data(), ntok, /*add_special=*/false, /*parse_special=*/true) < 0) {
+        return fail("tokenization failed");
+    }
+
+    // Incremental multi-turn: reuse everything already present in the
+    // KV/recurrent state and decode only the new token suffix.
+    size_t k = common_prefix_len(state_tokens_, toks);
+    if (k != state_tokens_.size() && !state_tokens_.empty()) {
+        // The rendered history diverges from the state (e.g. assistant text
+        // re-tokenized across piece boundaries). Correct but slower: re-prefill.
+        SHOSTA_LOGI("KV state diverges from rendered history - full re-prefill (%d tokens)", (int)toks.size());
+        llama_memory_clear(mem_, true);
+        state_tokens_.clear();
+        n_pos_ = 0;
+        k = 0;
+    }
+
+    const int64_t to_prefill = (int64_t)(toks.size() - k);
+    if (n_pos_ + to_prefill + 8 > (int64_t)params_.n_ctx) {
+        if (!allow_trim) {
+            return fail("message is too long for the " + std::to_string(params_.n_ctx)
+                        + "-token context window");
+        }
+        // Auto-trim: keep only the newest user message so the user never
+        // loses what they just typed.
+        SHOSTA_LOGW("context window full - trimming conversation to the latest user message");
+        llama_memory_clear(mem_, true);
+        state_tokens_.clear();
+        n_pos_ = 0;
+        kv_dirty_ = false;
+
+        std::vector<Message> trimmed_hist;
+        for (auto it = history.rbegin(); it != history.rend(); ++it) {
+            if (it->role == "user") {
+                trimmed_hist.push_back(*it);
+                break;
+            }
+        }
+        if (trimmed_hist.empty()) return fail("cannot trim conversation (no user message found)");
+        TurnResult r = do_start_turn(trimmed_hist, /*allow_trim=*/false, err);
+        if (r == TurnResult::OK) {
+            trimmed_ = true;
+            return TurnResult::OK_TRIMMED;
+        }
+        return r;
+    }
+
+    pending_ = std::move(toks);
+    pending_off_ = k;
+
+    // Fresh sampler chain for this turn.
+    if (sampler_) {
+        llama_sampler_free(sampler_);
+        sampler_ = nullptr;
+    }
+    auto sp = llama_sampler_chain_default_params();
+    sampler_ = llama_sampler_chain_init(sp);
+    if (!sampler_) return fail("failed to initialize the sampler");
+    if (params_.temp <= 0.0f) {
+        llama_sampler_chain_add(sampler_, llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(sampler_, llama_sampler_init_top_k(params_.top_k));
+        llama_sampler_chain_add(sampler_, llama_sampler_init_top_p(params_.top_p, 1));
+        llama_sampler_chain_add(sampler_, llama_sampler_init_temp(params_.temp));
+        llama_sampler_chain_add(sampler_, llama_sampler_init_dist((uint32_t)(now_us() & 0x7fffffff)));
+    }
+
+    turn_active_ = true;
+    just_sampled_ = false;
+    just_sampled_tok_ = -1;
+    abort_flag_.store(false);
+    stats_ = GenerationStats{};
+    stats_.prompt_tokens = (int64_t)toks.size();
+    stats_.kv_positions = n_pos_;
+    t_turn_start_us_ = now_us();
+    t_prefill_end_us_ = 0;
+    t_first_token_us_ = 0;
+    return TurnResult::OK;
+}
+
+std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
+    *done = false;
+    *aborted = false;
+    if (err) err->clear();
+
+    if (!turn_active_) {
+        *done = true;
+        if (err) *err = "no active turn";
+        return "";
+    }
+
+    // Helper: end the current turn cleanly (frees the sampler; KV state is
+    // kept for the next turn unless marked dirty).
+    auto finish = [&](bool is_done, bool is_aborted) -> std::string {
+        *done = is_done;
+        *aborted = is_aborted;
+        turn_active_ = false;
+        just_sampled_ = false;
+        just_sampled_tok_ = -1;
+        if (sampler_) {
+            llama_sampler_free(sampler_);
+            sampler_ = nullptr;
+        }
+        if (t_prefill_end_us_ > 0) {
+            stats_.seconds = (now_us() - t_prefill_end_us_) / 1e6;
+        }
+        stats_.tokens_per_second =
+            stats_.seconds > 0.0 ? stats_.tokens_generated / stats_.seconds : 0.0;
+        stats_.kv_positions = n_pos_;
+        SHOSTA_LOGI("turn finished: %d tokens in %.2fs (%.2f tok/s)",
+                    stats_.tokens_generated, stats_.seconds, stats_.tokens_per_second);
+        return "";
+    };
+
+    auto fatal = [&](const std::string &msg) -> std::string {
+        kv_dirty_ = true;
+        if (err) *err = msg;
+        *done = true;
+        return finish(false, false);
+    };
+
+    if (abort_flag_.load(std::memory_order_relaxed)) {
+        kv_dirty_ = true;
+        return finish(true, true);
+    }
+    if (stats_.tokens_generated >= params_.max_new_tokens) {
+        // Output cap reached; end the turn gracefully.
+        return finish(true, false);
+    }
+
+    // 1) Decode the token sampled during the previous call (if any).
+    if (just_sampled_) {
+        llama_batch_ext_clear(batch_);
+        int32_t idx = llama_batch_ext_add_token(batch_, 0, just_sampled_tok_);
+        if (idx < 0) return fatal("failed to queue sampled token for decode");
+        llama_pos pos = (llama_pos)n_pos_;
+        llama_batch_ext_set_pos(batch_, idx, &pos);
+        llama_batch_ext_set_output_logits(batch_, idx, true);
+        int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_);
+        if (rc == 2) {
+            kv_dirty_ = true;
+            return finish(true, true); // aborted by user
+        }
+        if (rc != 0) {
+            return fatal("decode failed (rc=" + std::to_string(rc) + ")");
+        }
+        n_pos_++;
+        state_tokens_.push_back(just_sampled_tok_);
+        just_sampled_ = false;
+        just_sampled_tok_ = -1;
+    }
+
+    // 2) Prefill any remaining prompt tokens - ONE bounded chunk per call,
+    //    so the Kotlin loop stays responsive and aborts land between chunks
+    //    even for long prompts.
+    if (pending_off_ < pending_.size()) {
+        if (abort_flag_.load(std::memory_order_relaxed)) {
+            kv_dirty_ = true;
+            return finish(true, true);
+        }
+        int64_t room = (int64_t)params_.n_ctx - 2 - n_pos_;
+        if (room <= 0) {
+            // Context budget exhausted mid-turn; end gracefully rather than
+            // feeding tokens the KV cache cannot hold.
+            SHOSTA_LOGW("context budget reached during generation (%d tokens)", (int)n_pos_);
+            return finish(true, false);
+        }
+        int32_t remaining = (int32_t)(pending_.size() - pending_off_);
+        int32_t chunk = (int32_t)std::min<int64_t>(
+            {(int64_t)remaining, (int64_t)params_.n_batch, room});
+        if (chunk <= 0) return finish(true, false);
+
+        llama_batch_ext_clear(batch_);
+        for (int32_t i = 0; i < chunk; i++) {
+            int32_t idx = llama_batch_ext_add_token(batch_, 0, pending_[(size_t)pending_off_ + i]);
+            if (idx < 0) return fatal("prompt batch is full");
+            llama_pos pos = (llama_pos)(n_pos_ + i);
+            llama_batch_ext_set_pos(batch_, idx, &pos);
+        }
+        llama_batch_ext_set_output_logits(batch_, chunk - 1, true);
+
+        int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_);
+        if (rc == 2) {
+            kv_dirty_ = true;
+            return finish(true, true); // aborted during prefill
+        }
+        if (rc == 1) {
+            return fatal("no KV slot available - context too small; clear the conversation or raise the context size");
+        }
+        if (rc != 0) {
+            return fatal("decode failed (rc=" + std::to_string(rc) + ")");
+        }
+
+        for (int32_t i = 0; i < chunk; i++) {
+            state_tokens_.push_back(pending_[(size_t)pending_off_ + i]);
+        }
+        n_pos_ += chunk;
+        pending_off_ += (size_t)chunk;
+
+        if (pending_off_ < pending_.size()) {
+            return ""; // more prefill queued; caller will call us again
+        }
+        t_prefill_end_us_ = now_us();
+    }
+
+    // 3) Sample exactly one token.
+    llama_token tok = llama_sampler_sample(sampler_, ctx_, -1);
+    if (tok == LLAMA_TOKEN_NULL) {
+        return fatal("sampling produced no token");
+    }
+    if (llama_vocab_is_eog(vocab_, tok)) {
+        return finish(true, false); // natural end of turn
+    }
+
+    std::string piece = token_to_piece_str(vocab_, tok);
+
+    stats_.tokens_generated++;
+    if (t_first_token_us_ == 0) {
+        t_first_token_us_ = now_us();
+        stats_.first_token_ms = (t_first_token_us_ - t_turn_start_us_) / 1000;
+    }
+    if (t_prefill_end_us_ > 0) {
+        stats_.seconds = (now_us() - t_prefill_end_us_) / 1e6;
+        stats_.tokens_per_second = stats_.seconds > 0 ? stats_.tokens_generated / stats_.seconds : 0.0;
+    }
+    stats_.kv_positions = n_pos_;
+
+    just_sampled_ = true;
+    just_sampled_tok_ = tok;
+    return piece;
+}
+
+void Engine::request_abort() {
+    abort_flag_.store(true, std::memory_order_relaxed);
+}
+
+void Engine::clear_context() {
+    if (sampler_) {
+        llama_sampler_free(sampler_);
+        sampler_ = nullptr;
+    }
+    if (mem_) llama_memory_clear(mem_, true);
+    state_tokens_.clear();
+    pending_.clear();
+    pending_off_ = 0;
+    n_pos_ = 0;
+    turn_active_ = false;
+    just_sampled_ = false;
+    just_sampled_tok_ = -1;
+    kv_dirty_ = false;
+}
+
+void Engine::unload() {
+    if (sampler_) { llama_sampler_free(sampler_); sampler_ = nullptr; }
+    if (batch_)   { llama_batch_ext_free(batch_);  batch_ = nullptr; }
+    if (tmpls_)   { common_chat_templates_free(tmpls_); tmpls_ = nullptr; }
+    if (ctx_)     { llama_free(ctx_); ctx_ = nullptr; }
+    if (model_)   { llama_model_free(model_); model_ = nullptr; }
+    if (model_file_) { fclose(model_file_); model_file_ = nullptr; }
+    if (model_fd_ >= 0) { close(model_fd_); model_fd_ = -1; }
+    mem_ = nullptr;
+    vocab_ = nullptr;
+    state_tokens_.clear();
+    pending_.clear();
+    pending_off_ = 0;
+    n_pos_ = 0;
+    turn_active_ = false;
+    just_sampled_ = false;
+    just_sampled_tok_ = -1;
+    kv_dirty_ = false;
+    load_seconds_ = 0.0;
+    load_mode_used_.clear();
+}
+
+MemoryInfo Engine::memory_info() const {
+    MemoryInfo mi;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "VmRSS:", 6) == 0)       mi.rss_kb     = atoll(line + 6);
+            else if (strncmp(line, "VmHWM:", 5) == 0)  mi.peak_kb    = atoll(line + 5);
+            else if (strncmp(line, "VmSize:", 7) == 0) mi.vm_size_kb = atoll(line + 7);
+        }
+        fclose(f);
+    }
+    if (model_fd_ >= 0) {
+        struct stat st;
+        if (fstat(model_fd_, &st) == 0) mi.model_file_bytes = st.st_size;
+    }
+    return mi;
+}
+
+std::string Engine::system_info() const {
+    std::string s;
+#if defined(__arm__)
+    s += "Native ABI: armeabi-v7a (32-bit ARM)";
+#elif defined(__aarch64__)
+    s += "Native ABI: arm64-v8a (64-bit ARM)";
+#elif defined(__x86_64__)
+    s += "Native ABI: x86_64";
+#else
+    s += "Native ABI: unknown";
+#endif
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+    s += "\nNEON: available";
+#elif defined(__AVX2__)
+    s += "\nAVX2: available";
+#else
+    s += "\nNEON/SIMD: baseline scalar paths";
+#endif
+    s += "\nllama.cpp: " + std::string(llama_version());
+    long cpus = sysconf(_SC_NPROCESSORS_ONLN);
+    s += "\nCPU cores online: " + std::to_string(cpus);
+    s += "\nModel load mode: " + (load_mode_used_.empty() ? std::string("(none)") : load_mode_used_);
+    if (load_seconds_ > 0) {
+        s += "\nLast model load time: " + std::to_string(load_seconds_) + " s";
+    }
+    // Best effort: CPU feature line from /proc/cpuinfo (Android).
+    FILE *f = fopen("/proc/cpuinfo", "r");
+    if (f) {
+        char line[512];
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "Features", 8) == 0 || strncmp(line, "flags", 5) == 0) {
+                s += "\nCPU features: " + std::string(line);
+                s.pop_back(); // trailing newline
+                break;
+            }
+        }
+        fclose(f);
+    }
+    return s;
+}
+
+} // namespace shosta

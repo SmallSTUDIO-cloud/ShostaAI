@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Shosta AI</string>
+
+    <!-- Model identity (must match docs and CI verification) -->
+    <string name="model_display_name">Qwen3.5-2B Q4_K_M</string>
+
+    <!-- First-launch setup dialog (exact copy from the product spec) -->
+    <string name="setup_title">Your AI brain is not installed yet.</string>
+    <string name="setup_description">Download Qwen3.5-2B to use Shosta AI offline.</string>
+    <string name="setup_download">Download AI Brain</string>
+    <string name="setup_not_now">Not Now</string>
+    <string name="setup_find_existing">Find Existing AI Brain</string>
+
+    <!-- Model states -->
+    <string name="state_not_installed">Brain not installed</string>
+    <string name="state_downloading">Downloading brain…</string>
+    <string name="state_verifying">Verifying model…</string>
+    <string name="state_loading">Loading brain…</string>
+    <string name="state_ready">Ready</string>
+    <string name="state_error">Model error</string>
+
+    <!-- Chat -->
+    <string name="chat_hint">Message Shosta AI…</string>
+    <string name="chat_send">Send</string>
+    <string name="chat_stop">Stop generation</string>
+    <string name="chat_clear">Clear conversation</string>
+    <string name="chat_empty_title">Shosta AI runs entirely on your phone.</string>
+    <string name="chat_empty_body">Install the AI brain once, then chat with it forever — no internet, no accounts, nothing leaves your device.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_context">Context size (tokens)</string>
+    <string name="settings_threads">CPU threads</string>
+    <string name="settings_thinking">Thinking mode (slower, uses more tokens)</string>
+    <string name="settings_model_info">Model</string>
+    <string name="settings_memory">Memory</string>
+    <string name="settings_system">Device &amp; engine</string>
+    <string name="settings_reverify">Re-verify model integrity</string>
+    <string name="settings_reload">Reload model</string>
+</resources>

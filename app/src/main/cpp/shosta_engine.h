@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// Shosta AI - native inference engine.
+//
+// A thin, allocation-disciplined wrapper around llama.cpp that is designed
+// for low-RAM 32-bit ARM devices:
+//
+//  * The model is loaded from a file descriptor obtained through Android's
+//    Storage Access Framework (content:// URI -> ParcelFileDescriptor -> fd).
+//    The fd is dup()ed and kept alive for the lifetime of the model, and the
+//    model weights are memory-mapped (LLAMA_LOAD_MODE_MMAP) directly from it.
+//    No copy of the model is ever made into app-private storage.
+//  * Generation is step-based ("generate one token per call") so the Kotlin
+//    layer owns the loop, can stream tokens to the UI, and can stop on
+//    demand. A ggml abort callback also interrupts long prefills.
+//  * Multi-turn chat re-uses the KV/recurrent state: only the token delta
+//    between consecutive rendered prompts is decoded. If the context fills
+//    up, the conversation is trimmed automatically (last user message only)
+//    and the UI is notified.
+//
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+struct llama_model;
+struct llama_context;
+struct llama_sampler;
+struct llama_batch_ext;
+struct llama_vocab;
+struct llama_memory_i;
+struct common_chat_templates;
+
+namespace shosta {
+
+struct Message {
+    std::string role;    // "system" | "user" | "assistant"
+    std::string content;
+};
+
+struct EngineParams {
+    int   n_ctx          = 1024;   // conservative default for ARMv7 devices
+    int   n_threads      = 4;
+    int   n_batch        = 256;    // prefill chunk size (bounded transient RAM)
+    int   max_new_tokens = 512;    // hard cap per assistant turn
+    float temp           = 0.7f;
+    int   top_k          = 20;
+    float top_p          = 0.9f;
+    bool  enable_thinking = false; // Qwen3.5 reasoning mode (slow on old CPUs)
+};
+
+struct MemoryInfo {
+    int64_t rss_kb       = 0;  // resident set size now
+    int64_t peak_kb      = 0;  // VmHWM: peak resident set size
+    int64_t vm_size_kb   = 0;  // total virtual size (includes the mmap)
+    int64_t model_file_bytes = 0;
+};
+
+struct GenerationStats {
+    int    tokens_generated = 0;
+    double seconds          = 0.0;   // decode wall time (excl. prefill)
+    double tokens_per_second = 0.0;
+    int64_t first_token_ms  = -1;    // from turn start to first sampled token
+    int64_t prompt_tokens   = 0;     // tokens in KV state for this turn
+    int64_t kv_positions    = 0;     // current sequence position
+};
+
+// Result codes for start_turn().
+enum class TurnResult : int {
+    OK       = 0,
+    OK_TRIMMED = 1,   // context was full; older history was dropped
+    ERROR    = -1,
+};
+
+class Engine {
+public:
+    Engine();
+    ~Engine();
+
+    Engine(const Engine &) = delete;
+    Engine &operator=(const Engine &) = delete;
+
+    // Loads the model from `model_fd` (the engine dups it; caller keeps its
+    // own reference) and creates the inference context.
+    // `progress` (0..1) is invoked on the calling thread during loading.
+    bool load_model(int model_fd, const EngineParams &params,
+                    const std::function<void(float)> &progress,
+                    std::string *err);
+
+    bool is_model_loaded() const { return model_ != nullptr; }
+    bool is_context_ready() const { return ctx_ != nullptr; }
+
+    // Renders `history` (which must end with the new user message) through
+    // the model's chat template and queues the incremental tokens for
+    // prefill. Returns OK_TRIMMED when the conversation had to be trimmed.
+    TurnResult start_turn(const std::vector<Message> &history, std::string *err);
+
+    // Advances generation by one step. On each call it decodes any pending
+    // prefill tokens, then samples exactly one new token and returns its
+    // text piece. Sets *done when the turn finished (EOS / cap / abort) and
+    // *aborted when the user stopped it. Returns "" when done.
+    std::string generate_next(bool *done, bool *aborted, std::string *err);
+
+    // Thread-safe: may be called from the UI thread while generate_next runs.
+    void request_abort();
+
+    // Frees KV + recurrent state; next start_turn() re-prefills from scratch.
+    void clear_context();
+
+    // Releases every native resource (model, context, fds).
+    void unload();
+
+    MemoryInfo memory_info() const;
+    GenerationStats stats() const { return stats_; }
+    std::string system_info() const;
+    const std::string &load_mode_used() const { return load_mode_used_; }
+    double load_seconds() const { return load_seconds_; }
+
+private:
+    bool decode_batch_chunk(std::string *err);   // one llama_process() call
+    bool finalize_turn();
+    void reset_turn_state();
+    TurnResult do_start_turn(const std::vector<Message> &history, bool allow_trim, std::string *err);
+
+    llama_model  *model_   = nullptr;
+    llama_context *ctx_    = nullptr;
+    llama_memory_i *mem_   = nullptr;
+    const struct llama_vocab *vocab_ = nullptr;
+    common_chat_templates *tmpls_    = nullptr;
+    llama_batch_ext *batch_  = nullptr;
+    llama_sampler *sampler_  = nullptr;
+
+    int   model_fd_   = -1;   // dup()ed fd, kept alive while mapped
+    FILE *model_file_ = nullptr;
+
+    EngineParams params_;
+    std::atomic<bool> abort_flag_{false};
+
+    // KV-state bookkeeping for incremental multi-turn chat
+    std::vector<int32_t> state_tokens_;  // tokens already present in the KV/recurrent state (seq 0)
+    std::vector<int32_t> pending_;       // tokens queued for prefill
+    size_t pending_off_  = 0;
+    int64_t n_pos_       = 0;            // sequence position (= state_tokens_.size())
+    bool   just_sampled_ = false;        // token sampled last call, awaiting decode
+    int32_t just_sampled_tok_ = -1;
+    bool   turn_active_  = false;
+    bool   trimmed_      = false;
+    // True when KV content may not match state_tokens_ (abort/fatal decode);
+    // forces a full state reset on the next start_turn().
+    bool   kv_dirty_     = false;
+
+    // stats
+    GenerationStats stats_;
+    int64_t t_turn_start_us_  = 0;
+    int64_t t_prefill_end_us_ = 0;
+    int64_t t_first_token_us_ = 0;
+    double  load_seconds_     = 0.0;
+    std::string load_mode_used_;
+
+    // progress listener (called on the loading thread)
+    std::function<void(float)> progress_;
+
+    static bool abort_thunk(void *data);
+    static bool progress_thunk(float progress, void *user_data);
+};
+
+} // namespace shosta

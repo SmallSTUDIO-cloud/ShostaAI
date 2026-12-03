@@ -1,0 +1,352 @@
+package ai.shosta.app.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import ai.shosta.app.ModelConfig
+import ai.shosta.app.R
+import ai.shosta.app.chat.ChatViewModel
+import ai.shosta.app.download.DownloadState
+import ai.shosta.app.ui.theme.StatusColors
+import ai.shosta.app.viewmodel.AppState
+import ai.shosta.app.viewmodel.ModelManagerViewModel
+import ai.shosta.app.viewmodel.ModelPhase
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MainScreen(
+    modelVm: ModelManagerViewModel,
+    chatVm: ChatViewModel,
+    onPickFolder: () -> Unit,
+    onPickModelFile: () -> Unit,
+) {
+    val state by modelVm.state.asComposeState()
+    val messages by chatVm.messages.asComposeState()
+    val generating by chatVm.generating.asComposeState()
+
+    var setupDialogVisible by rememberSaveable { mutableStateOf(true) }
+    var settingsVisible by rememberSaveable { mutableStateOf(false) }
+    var clearConfirmVisible by rememberSaveable { mutableStateOf(false) }
+
+    val phase = state.phase
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_shosta_logo),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                "Shosta AI",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    },
+                    actions = {
+                        if (phase == ModelPhase.Ready && messages.isNotEmpty()) {
+                            IconButton(onClick = { clearConfirmVisible = true }) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_delete),
+                                    contentDescription = "Clear conversation",
+                                )
+                            }
+                        }
+                        IconButton(onClick = { settingsVisible = true }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_settings),
+                                contentDescription = "Settings",
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ),
+                )
+            },
+            bottomBar = {
+                if (phase == ModelPhase.Ready) {
+                    InputBar(
+                        generating = generating,
+                        onSend = { chatVm.send(it) },
+                        onStop = { chatVm.stop() },
+                    )
+                }
+            },
+        ) { padding ->
+            Column(
+                Modifier
+                    .padding(padding)
+                    .fillMaxSize(),
+            ) {
+                StatusStrip(state)
+                HorizontalDivider()
+                when (phase) {
+                    ModelPhase.Ready -> ChatArea(messages, generating, Modifier.weight(1f))
+                    else -> ModelGatePanel(state, onPickFolder, onPickModelFile, Modifier.weight(1f))
+                }
+            }
+        }
+
+        // ------------------------------------------------ overlays -------
+        if (phase == ModelPhase.NotInstalled && setupDialogVisible &&
+            state.download is DownloadState.Idle
+        ) {
+            val availableStorage = remember { modelVm.availableStorageBytes() }
+            val isWifi = remember { modelVm.isWifiConnected() }
+            ModelSetupDialog(
+                availableStorageBytes = availableStorage,
+                isWifi = isWifi,
+                permissionLost = state.permissionLost,
+                onDownload = {
+                    setupDialogVisible = false
+                    onPickFolder()
+                },
+                onNotNow = { setupDialogVisible = false },
+                onFindExisting = {
+                    setupDialogVisible = false
+                    onPickModelFile()
+                },
+            )
+        }
+
+        if (phase == ModelPhase.Downloading) {
+            DownloadSheet(
+                state = state,
+                onPause = { modelVm.pauseDownload() },
+                onResume = { modelVm.resumeDownload() },
+                onCancel = { modelVm.cancelDownload() },
+                onRetry = { modelVm.retryDownload() },
+            )
+        }
+
+        if (phase == ModelPhase.Loading || phase == ModelPhase.Verifying) {
+            LoadingOverlay(state)
+        }
+
+        if (phase is ModelPhase.Error) {
+            ErrorDialog(
+                message = phase.message,
+                onRetry = { modelVm.retryOrReload() },
+                onDismiss = { modelVm.dismissError() },
+            )
+        }
+
+        if (settingsVisible) {
+            SettingsSheet(
+                vm = modelVm,
+                onDismiss = { settingsVisible = false },
+                onPickFolder = onPickFolder,
+                onPickModelFile = onPickModelFile,
+            )
+        }
+
+        if (clearConfirmVisible) {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { clearConfirmVisible = false }) {
+                Surface(shape = RoundedCornerShape(24.dp)) {
+                    Column(
+                        Modifier
+                            .padding(24.dp)
+                            .width(300.dp),
+                    ) {
+                        Text("Clear conversation?", style = MaterialTheme.typography.titleLarge)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            "Deletes all messages. The model stays loaded and ready.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(onClick = { clearConfirmVisible = false }) { Text("Cancel") }
+                            Spacer(Modifier.width(8.dp))
+                            TextButton(onClick = {
+                                clearConfirmVisible = false
+                                chatVm.clearConversation()
+                            }) { Text("Clear", color = MaterialTheme.colorScheme.error) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// -----------------------------------------------------------------------
+// Status strip: the six model states, always visible.
+// -----------------------------------------------------------------------
+@Composable
+private fun StatusStrip(state: AppState) {
+    val downloadPct = when (val d = state.download) {
+        is DownloadState.Running ->
+            " ${(d.doneBytes * 100 / ModelConfig.SIZE_BYTES).toInt()}%"
+        is DownloadState.Paused ->
+            " ${(d.doneBytes * 100 / ModelConfig.SIZE_BYTES).toInt()}% (paused)"
+        else -> ""
+    }
+    val loadPct =
+        if (state.loadProgress > 0f) " ${((state.loadProgress * 100).toInt()).coerceIn(0, 100)}%" else ""
+
+    val (dotColor, label) = when (val p = state.phase) {
+        ModelPhase.NotInstalled ->
+            StatusColors.NotInstalled to
+                (if (state.permissionLost) "Model access lost - find it again"
+                 else "Brain not installed")
+        ModelPhase.Downloading -> StatusColors.Downloading to "Downloading brain…$downloadPct"
+        ModelPhase.Verifying -> StatusColors.Verifying to "Verifying model…"
+        ModelPhase.Loading -> StatusColors.Loading to "Loading brain…$loadPct"
+        ModelPhase.Ready -> StatusColors.Ready to "Ready · ${ModelConfig.DISPLAY_NAME}"
+        is ModelPhase.Error -> StatusColors.Error to "Model error"
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(9.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+// -----------------------------------------------------------------------
+// Gate panel shown whenever the model is not Ready.
+// -----------------------------------------------------------------------
+@Composable
+private fun ModelGatePanel(
+    state: AppState,
+    onPickFolder: () -> Unit,
+    onPickModelFile: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .padding(28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_shosta_logo),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+            modifier = Modifier.size(76.dp),
+        )
+        Spacer(Modifier.height(18.dp))
+        Text(
+            when (state.phase) {
+                ModelPhase.Error -> "Model error"
+                ModelPhase.NotInstalled -> "Set up your AI brain"
+                else -> "Preparing Shosta AI…"
+            },
+            style = MaterialTheme.typography.headlineSmall,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(10.dp))
+        Text(
+            when (state.phase) {
+                ModelPhase.Error ->
+                    "Something went wrong. The model is NOT ready - check the error details and retry."
+                ModelPhase.NotInstalled ->
+                    "Shosta AI runs ${ModelConfig.DISPLAY_NAME} entirely on this device. " +
+                        "Install the brain once (~${String.format("%.2f", ModelConfig.APPROX_SIZE_GB)} GB), " +
+                        "then chat with it forever - offline."
+                else -> "This usually takes a moment."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(26.dp))
+        Button(onClick = onPickFolder) {
+            Text(if (state.phase == ModelPhase.NotInstalled) "Set Up AI Brain" else "Choose Model Folder")
+        }
+        Spacer(Modifier.height(6.dp))
+        TextButton(onClick = onPickModelFile) {
+            Icon(
+                painter = painterResource(R.drawable.ic_folder_search),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text("Find Existing AI Brain")
+        }
+        if (state.permissionLost) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Your model file may still be on this device from a previous install. " +
+                    "\u201CFind Existing AI Brain\u201D reconnects it without downloading again.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.height(30.dp))
+        Text(
+            "100% offline after setup · no account · nothing leaves your device",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            textAlign = TextAlign.Center,
+        )
+    }
+}
