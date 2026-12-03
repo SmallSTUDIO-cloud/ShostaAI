@@ -1,0 +1,94 @@
+name: Publish APK (GitHub Release)
+
+# Manual trigger: builds the universal release APK and publishes (or
+# refreshes) the "prototype-latest" prerelease with the APK attached, so it
+# can be downloaded from the Releases page without digging through Actions
+# artifacts (which expire).
+#
+# Usage: GitHub -> Actions -> "Publish APK (GitHub Release)" -> Run workflow
+#    or:  gh workflow run publish-apk.yml --ref <branch>
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-apk
+  cancel-in-progress: true
+
+jobs:
+  build-and-publish:
+    name: Build release APK + publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK + NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36 build-tools;36.0.0 ndk;29.0.13113456 cmake;3.31.6
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Apply llama.cpp patches (ARMv7 fp16 guard)
+        run: bash scripts/apply-patches.sh
+
+      - name: Assemble release APK
+        run: ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: Verify both ABIs are packaged (ELF machine types)
+        run: python3 scripts/verify-apk-ab.py "$(ls app/build/outputs/apk/release/*.apk | head -1)"
+
+      - name: Publish / refresh the prototype-latest prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cat > release-notes.md <<NOTES
+          ## Shosta AI - Experimental Prototype 001
+
+          Universal APK (offline on-device LLM chat) built by CI from
+          commit \`${GITHUB_SHA:0:7}\` on \`${GITHUB_REF_NAME}\`.
+
+          - **Model:** Qwen3.5-2B Q4_K_M (GGUF), downloaded by the app on
+            first launch from gguf/Qwen3.5-2B-GGUF and verified by SHA-256
+          - **ABIs:** armeabi-v7a + arm64-v8a (both embedded; Android picks
+            automatically - install on either)
+          - **Min Android:** 8.0 (API 26). Tested target: Samsung Galaxy M02s
+            (Android 12). Works in airplane mode after the model is installed.
+          - **Signing:** debug-signed on purpose so this APK can be
+            sideloaded immediately. Not for Play Store distribution.
+
+          ### Install
+
+          - \`adb install -r app-release.apk\`, or
+          - copy the APK to the phone and open it (allow "install unknown
+            apps" for your file manager/browser when prompted).
+
+          The first launch asks to set up the AI brain (~1.31 GB download,
+          Wi-Fi recommended). The model is stored in shared storage you pick
+          and survives app uninstall.
+          NOTES
+          # strip the leading indentation from the heredoc above
+          sed -i 's/^          //' release-notes.md
+          gh release delete prototype-latest --cleanup-tag --yes 2>/dev/null || true
+          gh release create prototype-latest \
+            app/build/outputs/apk/release/*.apk \
+            --prerelease \
+            --target "${GITHUB_SHA}" \
+            --title "Shosta AI Prototype 001 - universal APK (armv7 + arm64)" \
+            --notes-file release-notes.md
+          echo "Published: https://github.com/${GITHUB_REPOSITORY}/releases/tag/prototype-latest"
