@@ -58,7 +58,9 @@ void progress_trampoline(float value, void *ud) {
     JNIEnv *env = nullptr;
     bool attached = false;
     if (d->vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) != JNI_OK) {
-        if (d->vm->AttachCurrentThread(reinterpret_cast<void **>(&env), nullptr) != JNI_OK) return;
+        // NOTE: the real NDK jni.h C++ JavaVM::AttachCurrentThread takes
+        // JNIEnv** (while GetEnv takes void**) - no cast here on purpose.
+        if (d->vm->AttachCurrentThread(&env, nullptr) != JNI_OK) return;
         attached = true;
     }
     if (env) {
