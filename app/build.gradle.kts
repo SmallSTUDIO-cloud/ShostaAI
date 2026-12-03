@@ -57,7 +57,9 @@ android {
     externalNativeBuild {
         cmake {
             path("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            // 3.31.6 = the version proven with AGP 8.13.2 in llama.cpp's own
+            // Android example at the pinned revision.
+            version = "3.31.6"
         }
     }
 
