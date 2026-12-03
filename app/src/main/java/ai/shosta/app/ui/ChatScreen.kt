@@ -106,7 +106,7 @@ private fun ChatBubble(msg: ChatMessage) {
             text = msg.text,
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-            align = Alignment.Horizontal.End,
+            align = Alignment.End,
             shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
             statsLine = null,
         )
@@ -121,7 +121,7 @@ private fun ChatBubble(msg: ChatMessage) {
                 text = display,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                align = Alignment.Horizontal.Start,
+                align = Alignment.Start,
                 shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
                 statsLine = msg.statsLine,
             )
@@ -145,7 +145,7 @@ private fun ChatBubble(msg: ChatMessage) {
             text = msg.text,
             containerColor = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
-            align = Alignment.Horizontal.Start,
+            align = Alignment.Start,
             shape = RoundedCornerShape(14.dp),
             statsLine = null,
         )

@@ -305,7 +305,7 @@ private fun ModelGatePanel(
         Spacer(Modifier.height(10.dp))
         Text(
             when (state.phase) {
-                ModelPhase.Error ->
+                is ModelPhase.Error ->
                     "Something went wrong. The model is NOT ready - check the error details and retry."
                 ModelPhase.NotInstalled ->
                     "Shosta AI runs ${ModelConfig.DISPLAY_NAME} entirely on this device. " +

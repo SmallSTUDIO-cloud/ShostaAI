@@ -24,7 +24,3 @@ fun <T> StateFlow<T>.asComposeState(): State<T> {
     }
     return state
 }
-
-/** Property-delegate sugar for [asComposeState]. */
-@Composable
-operator fun <T> StateFlow<T>.getValueAsState(): T = asComposeState().value

@@ -88,7 +88,8 @@ class ModelRepository(private val context: Context) {
     fun hasPersistedPermission(uri: Uri): Boolean =
         resolver.persistedUriPermissions.any {
             it.uri.toString() == uri.toString() &&
-                (it.readPermission != null || it.writePermission != null)
+                (it.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_WRITE_URI_PERMISSION)) != 0
         }
 
     /** Cheap accessibility probe: persisted permission + the file can be opened. */
@@ -160,20 +161,15 @@ class ModelRepository(private val context: Context) {
     // Metadata / integrity
     // ------------------------------------------------------------------
 
-    fun querySize(uri: Uri): Long = queryColumn(uri, OpenableColumns.SIZE)?.let {
-        if (it is Long) it else it.toString().toLongOrNull()
-    } ?: -1L
+    fun querySize(uri: Uri): Long = queryColumn(uri, OpenableColumns.SIZE)?.toLongOrNull() ?: -1L
 
-    fun queryDisplayName(uri: Uri): String? = when (val v = queryColumn(uri, OpenableColumns.DISPLAY_NAME)) {
-        is String -> v
-        else -> null
-    }
+    fun queryDisplayName(uri: Uri): String? = queryColumn(uri, OpenableColumns.DISPLAY_NAME)
 
-    private fun queryColumn(uri: Uri, column: String): Any? = try {
+    private fun queryColumn(uri: Uri, column: String): String? = try {
         resolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 val idx = c.getColumnIndex(column)
-                if (idx >= 0 && !c.isNull(idx)) c.get(idx) else null
+                if (idx >= 0 && !c.isNull(idx)) c.getString(idx) else null
             } else null
         }
     } catch (e: Exception) {

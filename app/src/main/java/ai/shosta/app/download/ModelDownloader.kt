@@ -204,7 +204,10 @@ class ModelDownloader(
         var (targetUri, pfd) = openPartForWrite(docUri)
         var conn: HttpURLConnection? = null
         try {
-            var offset = pfd.statSize().coerceAtLeast(0L)
+            // Existing partial size via the DocumentsContract query - the same
+            // proven path safePartSize() uses (no portable length API exists
+            // on every provider's file descriptor).
+            var offset = repo.querySize(targetUri).coerceAtLeast(0L)
 
             // The partial file may already be complete (a previous run died
             // right before rename/verification): go straight to verification.
