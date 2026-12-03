@@ -48,26 +48,32 @@ if [ ! -x "$VENV/bin/zig" ] || [ ! -x "$VENV/bin/cmake" ]; then
         "ziglang==0.17.1" "cmake==4.5.1" "ninja==1.13.2"
 fi
 
-# zig cc/cxx wrappers targeting the cross triple
+# zig cc/cxx wrappers targeting the cross triple.
+# NOTE: invoke zig via the venv's absolute python path (`python -m ziglang`),
+# never a bare `zig` on PATH - CMake may run compilers in a sanitized env.
 cat > "$WORK/zig-cc" <<WRAP
 #!/bin/sh
-exec zig cc -target ${TRIPLE} "\$@"
+exec "$VENV/bin/python" -m ziglang cc -target ${TRIPLE} "\$@"
 WRAP
 cat > "$WORK/zig-cxx" <<WRAP
 #!/bin/sh
-exec zig c++ -target ${TRIPLE} "\$@"
+exec "$VENV/bin/python" -m ziglang c++ -target ${TRIPLE} "\$@"
 WRAP
 chmod +x "$WORK/zig-cc" "$WORK/zig-cxx"
 
-# CMake toolchain file
+# CMake toolchain file.
+# TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY is required: the host cannot run
+# ARM binaries, so compiler checks must not link (still less run) executables.
 cat > "$WORK/toolchain.cmake" <<TOOLCHAIN
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_PROCESSOR ${CPU})
+set(CMAKE_SYSTEM_VERSION 1)
 set(CMAKE_C_COMPILER ${WORK}/zig-cc)
 set(CMAKE_CXX_COMPILER ${WORK}/zig-cxx)
 set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 TOOLCHAIN
 
 echo "--- configuring llama.cpp for $ARCH ($TRIPLE)"

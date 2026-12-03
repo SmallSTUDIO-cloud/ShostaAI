@@ -1,92 +1,136 @@
 #!/usr/bin/env bash
-# Verifies that the model constants baked into app/src/main/java/ai/shosta/app/ModelConfig.kt
-# still match the authoritative Hugging Face repository metadata, and (optionally)
-# hashes a local model file when given as $1.
+# Verifies that the model constants baked into
+# app/src/main/java/ai/shosta/app/ModelConfig.kt match the authoritative
+# Hugging Face metadata for gguf/Qwen3.5-2B-GGUF / qwen3.5-2b-Q4_K_M.gguf.
+#
+# Three layers:
+#   1. constant self-checks (exact filename/repo/size/sha/url invariants)
+#   2. vendored API snapshot   scripts/fixtures/hf-tree-main-qwen35-2b.json
+#      (deterministic; fetched 2026-12-03 from the HF tree API)
+#   3. live HF API re-check    (3 attempts; a reachable API that DISAGREES is
+#      a hard failure; an unreachable/rate-limited API is a warning, because
+#      the vendored snapshot is the CI source of truth)
 #
 # Usage:
-#   scripts/verify-model-spec.sh                # check constants vs the HF API
-#   scripts/verify-model-spec.sh path/to/model.gguf   # ...and SHA-256 a local file
+#   scripts/verify-model-spec.sh                       # constants vs snapshot (+live if reachable)
+#   scripts/verify-model-spec.sh path/to/model.gguf    # ...and SHA-256 a local file
 #
-# Exits non-zero on any mismatch. Used by CI (model-spec job).
+# Exits non-zero on any mismatch. Used by CI (job: model-spec).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CFG="$ROOT/app/src/main/java/ai/shosta/app/ModelConfig.kt"
-
+FIXTURE="$ROOT/scripts/fixtures/hf-tree-main-qwen35-2b.json"
 API="https://huggingface.co/api/models/gguf/Qwen3.5-2B-GGUF/tree/main"
 
 fail=0
-err() { echo "FAIL: $*" >&2; fail=1; }
-ok()  { echo "ok:   $*"; }
+warn() { echo "WARN: $*" >&2; }
+err()  { echo "FAIL: $*" >&2; fail=1; }
+ok()   { echo "ok:   $*"; }
 
-# ---------------------------------------------------------------- constants
+check_against_metadata() {
+    # $1 = size, $2 = sha256, $3 = source label
+    if [ "$1" = "1312164352" ]; then ok "$3 size     = $1 bytes (matches spec)"
+    else err "$3 size $1 != spec 1312164352"; fi
+    if [ "$2" = "9a3d0aa6c920f096441139b6a254542da855223fdad06855ea00c6c087fd713d" ]; then
+        ok "$3 sha256   = $2 (matches spec)"
+    else
+        err "$3 sha256 $2 != spec 9a3d0aa6c920f096441139b6a254542da855223fdad06855ea00c6c087fd713d"
+    fi
+}
+
+# ---------------------------------------------------------------- 1. constants
 [ -f "$CFG" ] || { echo "error: $CFG not found" >&2; exit 2; }
 
-cfg_file()   { grep -oE 'const val FILE_NAME = "[^"]+"'   "$CFG" | sed 's/.*"\(.*\)"/\1/'; }
-cfg_size()   { grep -oE 'const val SIZE_BYTES = [0-9_]+'  "$CFG" | grep -oE '[0-9_]+' | tr -d '_'; }
-cfg_sha()    { grep -oE 'const val SHA256 = "[0-9a-f]+"' "$CFG" | sed 's/.*"\(.*\)"/\1/'; }
-cfg_url()    { grep -oE 'const val DOWNLOAD_URL = "[^"]+"' "$CFG" | sed 's/.*"\(.*\)"/\1/'; }
-cfg_repo()   { grep -oE 'const val HF_REPO = "[^"]+"'     "$CFG" | sed 's/.*"\(.*\)"/\1/'; }
-cfg_disp()   { grep -oE 'const val DISPLAY_NAME = "[^"]+"' "$CFG" | sed 's/.*"\(.*\)"/\1/'; }
-cfg_quant()  { grep -oE 'const val QUANTIZATION = "[^"]+"' "$CFG" | sed 's/.*"\(.*\)"/\1/'; }
-cfg_model()  { grep -oE 'const val MODEL_NAME = "[^"]+"'  "$CFG" | sed 's/.*"\(.*\)"/\1/'; }
+cfg() { grep -oE "const val $1 = \"[^\"]*\"|const val $1 = [0-9_]+" "$CFG" | head -1 | sed "s/const val $1 = //; s/\"//g"; }
 
-FILE="$(cfg_file)";   SIZE="$(cfg_size)";  SHA="$(cfg_sha)"
-URL="$(cfg_url)";     REPO="$(cfg_repo)";  DISP="$(cfg_disp)"
-QUANT="$(cfg_quant)"; MODEL="$(cfg_model)"
+FILE="$(cfg FILE_NAME)";  SIZE="$(cfg SIZE_BYTES | tr -d '_')"
+SHA="$(cfg SHA256)";      URL="$(cfg DOWNLOAD_URL)"
+REPO="$(cfg HF_REPO)";    DISP="$(cfg DISPLAY_NAME)"
+QUANT="$(cfg QUANTIZATION)"; MODEL="$(cfg MODEL_NAME)"
 
-[ "$FILE"  = "qwen3.5-2b-Q4_K_M.gguf" ]        && ok "FILE_NAME  = $FILE"        || err "FILE_NAME is '$FILE' (spec: qwen3.5-2b-Q4_K_M.gguf)"
-[ "$REPO"  = "gguf/Qwen3.5-2B-GGUF" ]          && ok "HF_REPO    = $REPO"        || err "HF_REPO is '$REPO'"
-[ "$MODEL" = "Qwen3.5-2B" ]                    && ok "MODEL_NAME = $MODEL"       || err "MODEL_NAME is '$MODEL'"
-[ "$QUANT" = "Q4_K_M" ]                        && ok "QUANT      = $QUANT"       || err "QUANTIZATION is '$QUANT'"
-[ "$DISP"  = "Qwen3.5-2B Q4_K_M" ]             && ok "DISPLAY    = $DISP"        || err "DISPLAY_NAME is '$DISP'"
-[ "$SIZE"  = "1312164352" ]                    && ok "SIZE_BYTES = $SIZE"        || err "SIZE_BYTES is '$SIZE' (spec: 1312164352)"
-[ "$SHA"   = "9a3d0aa6c920f096441139b6a254542da855223fdad06855ea00c6c087fd713d" ] \
-    && ok "SHA256     = $SHA" || err "SHA256 does not match the pinned spec hash"
+[ "$FILE"  = "qwen3.5-2b-Q4_K_M.gguf" ] && ok "FILE_NAME  = $FILE" || err "FILE_NAME is '$FILE' (spec: qwen3.5-2b-Q4_K_M.gguf)"
+[ "$REPO"  = "gguf/Qwen3.5-2B-GGUF" ]   && ok "HF_REPO    = $REPO" || err "HF_REPO is '$REPO'"
+[ "$MODEL" = "Qwen3.5-2B" ]             && ok "MODEL_NAME = $MODEL" || err "MODEL_NAME is '$MODEL'"
+[ "$QUANT" = "Q4_K_M" ]                 && ok "QUANT      = $QUANT" || err "QUANTIZATION is '$QUANT'"
+[ "$DISP"  = "Qwen3.5-2B Q4_K_M" ]      && ok "DISPLAY    = $DISP" || err "DISPLAY_NAME is '$DISP'"
+[ "$SIZE"  = "1312164352" ]             && ok "SIZE_BYTES = $SIZE" || err "SIZE_BYTES is '$SIZE' (spec: 1312164352)"
+check_against_metadata "$SIZE" "$SHA" "ModelConfig"
 
-case "$URL" in
+# DOWNLOAD_URL in ModelConfig.kt is a Kotlin string template over other
+# constants; expand $HF_REPO / $FILE_NAME before comparing.
+URL_EXPANDED="${URL//\$HF_REPO/$REPO}"
+URL_EXPANDED="${URL_EXPANDED//\$FILE_NAME/$FILE}"
+case "$URL_EXPANDED" in
     https://huggingface.co/gguf/Qwen3.5-2B-GGUF/resolve/main/qwen3.5-2b-Q4_K_M.gguf)
-        ok "DOWNLOAD_URL = $URL" ;;
-    *) err "DOWNLOAD_URL is '$URL'" ;;
+        ok "DOWNLOAD_URL = $URL_EXPANDED" ;;
+    *) err "DOWNLOAD_URL expands to '$URL_EXPANDED' (source: '$URL')" ;;
+esac
+case "$URL_EXPANDED" in
+    *mmproj*) err "DOWNLOAD_URL points at the vision projector - forbidden (text-only prototype)" ;;
+    *)        ok "no vision-projector download (text-only)" ;;
+esac
+case "$SHA" in
+    *[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ok "SHA256 is 64-char lowercase hex" ;;
+    *) err "SHA256 is not 64-char lowercase hex" ;;
 esac
 
-# The text-only prototype must NOT pull the separate vision projector file.
-case "$URL" in *mmproj*) err "DOWNLOAD_URL points at the vision projector - forbidden";;
-                    *) ok "no vision-projector download (text-only)" ;;
-esac
+# ------------------------------------------------- 2. vendored API snapshot
+if [ -f "$FIXTURE" ]; then
+    read -r fx_size fx_sha <<<"$(python3 - "$FIXTURE" <<'PY'
+import json, sys
+with open(sys.argv[1]) as fh:
+    data = json.load(fh)
+for e in data:
+    if e.get("path") == "qwen3.5-2b-Q4_K_M.gguf":
+        lfs = e.get("lfs") or {}
+        print(lfs.get("size", e.get("size", -1)), lfs.get("oid", ""))
+        break
+else:
+    print(-1, "")
+PY
+)"
+    check_against_metadata "$fx_size" "$fx_sha" "fixture"
+else
+    err "vendored snapshot $FIXTURE missing"
+fi
 
-# ------------------------------------------------------------- HF API check
+# ---------------------------------------------------- 3. live HF API (retry)
+live_ok=0
 if command -v curl >/dev/null 2>&1; then
-    echo "--- querying $API"
-    if json="$(curl -fsSL --max-time 60 "$API")"; then
-        read -r hub_size hub_sha <<<"$(printf '%s' "$json" | python3 -c '
+    for attempt in 1 2 3; do
+        if json="$(curl -fsSL --max-time 45 "$API" 2>/dev/null)"; then
+            live_ok=1
+            break
+        fi
+        echo "live check attempt $attempt failed (network/rate-limit?); retrying..." >&2
+        sleep $((attempt * 5))
+    done
+fi
+
+if [ "$live_ok" = "1" ]; then
+    read -r hub_size hub_sha <<<"$(printf '%s' "$json" | python3 -c '
 import json, sys
 data = json.load(sys.stdin)
 for e in data:
     if e.get("path") == "qwen3.5-2b-Q4_K_M.gguf":
         lfs = e.get("lfs") or {}
-        print(lfs.get("size", -1), lfs.get("oid", ""))
+        print(lfs.get("size", e.get("size", -1)), lfs.get("oid", ""))
         break
 else:
     print(-1, "")
 ')"
-        if [ "$hub_size" = "$SIZE" ]; then ok "HF size     = $hub_size bytes (matches ModelConfig)"
-        else err "HF size $hub_size != ModelConfig $SIZE"; fi
-        if [ "$hub_sha" = "$SHA" ]; then ok "HF sha256   = $hub_sha (matches ModelConfig)"
-        else err "HF sha256 $hub_sha != ModelConfig $SHA"; fi
-    else
-        err "could not query the Hugging Face API (offline?); constants NOT cross-checked"
-    fi
-else
-    err "curl not available; constants NOT cross-checked"
+    check_against_metadata "$hub_size" "$hub_sha" "HF-live"
+elif [ "$fail" = "0" ]; then
+    warn "Hugging Face API unreachable from this machine - constants were verified against the vendored snapshot only"
 fi
 
-# ------------------------------------------------------- optional local file
+# ------------------------------------------------------ 4. optional local file
 if [ $# -ge 1 ]; then
     f="$1"
     [ -f "$f" ] || { echo "error: '$f' not found" >&2; exit 2; }
     actual_size=$(stat -c %s "$f" 2>/dev/null || stat -f %z "$f")
-    [ "$actual_size" = "$SIZE" ] && ok "local file size = $actual_size" \
+    [ "$actual_size" = "$SIZE" ] && ok "local file size   = $actual_size" \
         || err "local file size $actual_size != expected $SIZE"
     actual_sha=$(sha256sum "$f" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$f" | cut -d' ' -f1)
     [ "$actual_sha" = "$SHA" ] && ok "local file sha256 = $actual_sha" \

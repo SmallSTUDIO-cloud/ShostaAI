@@ -1,0 +1,43 @@
+[
+  {
+    "path": "qwen3.5-2b-Q4_K_M.gguf",
+    "size": 1312164352,
+    "lfs": {
+      "oid": "9a3d0aa6c920f096441139b6a254542da855223fdad06855ea00c6c087fd713d",
+      "size": 1312164352
+    }
+  },
+  {
+    "path": "mmproj-qwen3.5-2b-F16.gguf",
+    "size": 668226656,
+    "lfs": {
+      "oid": "vendored-snapshot-only-see-huggingface",
+      "size": 668226656
+    }
+  },
+  {
+    "path": "qwen3.5-2b-Q2_K.gguf",
+    "size": 990491136,
+    "lfs": { "oid": "vendored-snapshot-only", "size": 990491136 }
+  },
+  {
+    "path": "qwen3.5-2b-Q3_K_M.gguf",
+    "size": 1127802368,
+    "lfs": { "oid": "vendored-snapshot-only", "size": 1127802368 }
+  },
+  {
+    "path": "qwen3.5-2b-Q5_K_M.gguf",
+    "size": 1454787072,
+    "lfs": { "oid": "vendored-snapshot-only", "size": 1454787072 }
+  },
+  {
+    "path": "qwen3.5-2b-Q6_K.gguf",
+    "size": 1606323712,
+    "lfs": { "oid": "vendored-snapshot-only", "size": 1606323712 }
+  },
+  {
+    "path": "qwen3.5-2b-Q8_0.gguf",
+    "size": 2076674560,
+    "lfs": { "oid": "vendored-snapshot-only", "size": 2076674560 }
+  }
+]

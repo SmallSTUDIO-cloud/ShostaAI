@@ -15,6 +15,46 @@ permissions:
 
 jobs:
   # ---------------------------------------------------------------------
+  # Job 0: fast Kotlin compile check (no NDK/native build). Surfaces
+  # Kotlin + dependency-resolution errors in minutes and uploads the log
+  # as an artifact for diagnosis.
+  # ---------------------------------------------------------------------
+  kotlin-check:
+    name: Kotlin compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36 build-tools;36.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile main + unit-test Kotlin sources
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace \
+            :app:compileDebugKotlin :app:compileDebugUnitTestKotlin 2>&1 | tee kotlin-check.log
+
+      - name: Upload kotlin-check log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-check-log
+          path: kotlin-check.log
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
   # Job 1: the model spec (exact repo / file / size / SHA-256) must match
   # the authoritative Hugging Face metadata. Non-negotiable product spec.
   # ---------------------------------------------------------------------
@@ -83,7 +123,7 @@ jobs:
           fetch-depth: 1
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -100,12 +140,22 @@ jobs:
         run: bash scripts/apply-patches.sh
 
       - name: Unit tests (model spec guard)
-        run: ./gradlew --no-daemon :app:testDebugUnitTest
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee unit-tests.log
+
+      - name: Upload unit-test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-log
+          path: unit-tests.log
+          if-no-files-found: ignore
 
       - name: Assemble universal APK (debug + release) and AAB
         run: |
           set -o pipefail
-          ./gradlew --no-daemon assembleDebug assembleRelease bundleRelease 2>&1 | tee build.log
+          ./gradlew --no-daemon --stacktrace assembleDebug assembleRelease bundleRelease 2>&1 | tee build.log
 
       - name: Verify packaged ABIs + ELF machine types in the release APK
         run: |
