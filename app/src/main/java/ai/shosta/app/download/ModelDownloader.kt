@@ -1,6 +1,7 @@
 package ai.shosta.app.download
 
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import ai.shosta.app.ModelConfig
 import ai.shosta.app.storage.ModelRepository
 import kotlinx.coroutines.CancellationException
@@ -15,8 +16,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
-import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.coroutineContext
@@ -59,7 +61,7 @@ fun formatSpeed(bytesPerSecond: Double): String = when {
 fun formatEta(seconds: Long?): String = when {
     seconds == null -> "--"
     seconds < 60 -> "${seconds}s"
-    seconds < 3600 -> "${seconds / 60}m ${(seconds % 60)}s"
+    seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s"
     else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m"
 }
 
@@ -185,96 +187,148 @@ class ModelDownloader(
         }
     }
 
+    /**
+     * One full transfer attempt (possibly resumed).
+     *
+     * Android has no public random-write API over a SAF file descriptor
+     * (java.io.RandomAccessFile cannot wrap a FileDescriptor), so resume is
+     * implemented with public APIs only:
+     *   - current partial size comes from [ParcelFileDescriptor.statSize]
+     *   - the shared fd position is advanced by reading-and-discarding
+     *     (worst case: one extra local read of the existing partial file)
+     *   - bytes are appended through a [FileOutputStream] on the same fd
+     *   - if a server ignores the Range header, the partial document is
+     *     recreated (there is no truncate) and the transfer starts from 0
+     */
     private suspend fun transfer(docUri: Uri) = withContext(Dispatchers.IO) {
-        // Open the partial file for read/write. Some providers reject "rw";
-        // in that case start over from a freshly created document.
-        val descriptor = try {
-            repo.openForWrite(docUri)
-        } catch (e: Exception) {
-            val treeUri = repo.savedTreeUri()
-                ?: throw DownloadException("cannot reopen the partial file for writing", e)
-            repo.deleteDocument(docUri)
-            val fresh = repo.createDocument(treeUri, ModelConfig.PART_FILE_NAME)
-                ?: throw DownloadException("cannot recreate the partial file", e)
-            repo.openForWrite(fresh)
-        }
+        var (targetUri, pfd) = openPartForWrite(docUri)
+        var conn: HttpURLConnection? = null
+        try {
+            var offset = pfd.statSize().coerceAtLeast(0L)
 
-        descriptor.use { pfd ->
-            RandomAccessFile(pfd.fileDescriptor, "rw").use { raf ->
-                var offset = raf.length()
+            // The partial file may already be complete (a previous run died
+            // right before rename/verification): go straight to verification.
+            if (offset >= ModelConfig.SIZE_BYTES) {
+                _state.value = DownloadState.Running(offset, ModelConfig.SIZE_BYTES, 0.0, 0L, offset)
+                return@withContext
+            }
 
-                val conn = (URL(ModelConfig.DOWNLOAD_URL).openConnection() as HttpURLConnection).apply {
-                    instanceFollowRedirects = true
-                    connectTimeout = 30_000
-                    readTimeout = 60_000
-                    setRequestProperty("User-Agent", "ShostaAI-Prototype/0.1 (offline AI assistant)")
+            conn = openConnection(offset)
+            var code = conn.responseCode
+            if (code == HttpURLConnection.HTTP_OK && offset > 0) {
+                // Server ignored the Range header: recreate the partial
+                // document and start over from zero.
+                conn.disconnect()
+                conn = null
+                pfd.close()
+                repo.deleteDocument(targetUri)
+                val re = openPartForWrite(targetUri)
+                targetUri = re.first
+                pfd = re.second
+                offset = 0
+                conn = openConnection(0)
+                code = conn.responseCode
+            }
+            if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
+                throw DownloadException("server returned HTTP $code")
+            }
+            val startOffset = offset
+
+            val total = conn.contentLengthLong.coerceAtLeast(0L) + offset
+            _state.value = DownloadState.Running(offset, total, 0.0, null, startOffset)
+
+            // Advance the shared fd position to `offset` by reading and
+            // discarding. Bounded by the existing partial size; a few seconds
+            // at worst on local flash.
+            if (offset > 0) {
+                val skip = FileInputStream(pfd.fileDescriptor)
+                val skipBuf = ByteArray(BUFFER)
+                var remaining = offset
+                while (remaining > 0) {
+                    coroutineContext.ensureActive()
+                    val n = skip.read(skipBuf, 0, minOf(skipBuf.size.toLong(), remaining).toInt())
+                    if (n <= 0) break
+                    remaining -= n
                 }
+                skip.close()
+                if (remaining > 0) {
+                    throw DownloadException("cannot position at resume offset $offset")
+                }
+            }
 
-                try {
-                    if (offset > 0) conn.setRequestProperty("Range", "bytes=$offset-")
-                    val code = conn.responseCode
-                    val startOffset: Long
-                    when (code) {
-                        HttpURLConnection.HTTP_PARTIAL -> startOffset = offset
-                        HttpURLConnection.HTTP_OK -> {
-                            // Server ignored the Range header: start over.
-                            if (offset > 0) raf.setLength(0)
-                            offset = 0
-                            startOffset = 0
-                        }
-                        else -> throw DownloadException("server returned HTTP $code")
-                    }
-
-                    val total = if (code == HttpURLConnection.HTTP_PARTIAL) {
-                        conn.contentLengthLong + offset
-                    } else {
-                        conn.contentLengthLong.coerceAtLeast(0L)
-                    }
-
-                    _state.value = DownloadState.Running(offset, total, 0.0, null, startOffset)
-
+            FileOutputStream(pfd.fileDescriptor).use { out ->
+                conn.inputStream.use { input ->
                     val buf = ByteArray(BUFFER)
                     var lastUiNs = 0L
                     var windowBytes = 0L
                     var windowStartNs = System.nanoTime()
 
-                    conn.inputStream.use { input ->
-                        while (true) {
-                            coroutineContext.ensureActive()
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            if (n == 0) continue
-                            raf.write(buf, 0, n)
-                            offset += n
-                            windowBytes += n
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        out.write(buf, 0, n)
+                        offset += n
+                        windowBytes += n
 
-                            val now = System.nanoTime()
-                            if (lastUiNs == 0L || now - lastUiNs >= UI_INTERVAL_NS) {
-                                val elapsedSec = (now - windowStartNs) / 1_000_000_000.0
-                                val speed = if (elapsedSec > 0.2) windowBytes / elapsedSec else 0.0
-                                val remaining = (total - offset).coerceAtLeast(0L)
-                                val eta = if (speed > 1.0) (remaining / speed).toLong() else null
-                                _state.value = DownloadState.Running(offset, total, speed, eta, startOffset)
-                                lastUiNs = now
-                                windowBytes = 0
-                                windowStartNs = now
-                            }
+                        val now = System.nanoTime()
+                        if (lastUiNs == 0L || now - lastUiNs >= UI_INTERVAL_NS) {
+                            val elapsedSec = (now - windowStartNs) / 1_000_000_000.0
+                            val speed = if (elapsedSec > 0.2) windowBytes / elapsedSec else 0.0
+                            val remainingBytes = (total - offset).coerceAtLeast(0L)
+                            val eta = if (speed > 1.0) (remainingBytes / speed).toLong() else null
+                            _state.value = DownloadState.Running(offset, total, speed, eta, startOffset)
+                            lastUiNs = now
+                            windowBytes = 0
+                            windowStartNs = now
                         }
                     }
-
-                    raf.fd.sync() // durability before declaring success
-
-                    if (offset != ModelConfig.SIZE_BYTES) {
-                        throw DownloadException(
-                            "incomplete download: received $offset of ${ModelConfig.SIZE_BYTES} bytes"
-                        )
-                    }
-                } finally {
-                    conn.disconnect()
                 }
+                out.fd.sync() // durability before declaring success
+            }
+
+            if (offset != ModelConfig.SIZE_BYTES) {
+                throw DownloadException(
+                    "incomplete download: received $offset of ${ModelConfig.SIZE_BYTES} bytes"
+                )
+            }
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (_: Exception) {
+            }
+            try {
+                pfd.close()
+            } catch (_: Exception) {
             }
         }
     }
+
+    /**
+     * Opens the partial document for writing. Some providers reject "rw" or
+     * fail on a deleted document; in that case the document is recreated.
+     * Returns the (possibly new) document URI together with its descriptor.
+     */
+    private fun openPartForWrite(uri: Uri): Pair<Uri, ParcelFileDescriptor> = try {
+        uri to repo.openForWrite(uri)
+    } catch (e: Exception) {
+        val treeUri = repo.savedTreeUri()
+            ?: throw DownloadException("cannot reopen the partial file for writing", e)
+        repo.deleteDocument(uri)
+        val fresh = repo.createDocument(treeUri, ModelConfig.PART_FILE_NAME)
+            ?: throw DownloadException("cannot recreate the partial file", e)
+        fresh to repo.openForWrite(fresh)
+    }
+
+    private fun openConnection(from: Long): HttpURLConnection =
+        (URL(ModelConfig.DOWNLOAD_URL).openConnection() as HttpURLConnection).apply {
+            instanceFollowRedirects = true
+            connectTimeout = 30_000
+            readTimeout = 60_000
+            setRequestProperty("User-Agent", "ShostaAI-Prototype/0.1 (offline AI assistant)")
+            if (from > 0) setRequestProperty("Range", "bytes=$from-")
+        }
 
     companion object {
         private const val MAX_ATTEMPTS = 5
