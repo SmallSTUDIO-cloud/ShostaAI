@@ -295,8 +295,11 @@ class MarkdownParserTest {
         streamer.update("# Title\n\nfirst para\n\nsecond para")
         val after = streamer.current
         assertEquals(3, after.size)
+        // Blocks before the last one are reused by identity (no reparse)...
         assertTrue(before[0] === after[0])
-        assertTrue(before[1] === after[1])
+        // ...while the PREVIOUS last block is re-parsed from its start line,
+        // so it is a new (but structurally equal) instance.
+        assertEquals(before[1], after[1])
         assertTrue(after[2] is Block.Paragraph)
         assertEquals("second para", flatten((after[2] as Block.Paragraph).children))
     }
