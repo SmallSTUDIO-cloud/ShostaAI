@@ -113,7 +113,10 @@ fun ChatArea(
     }
     LaunchedEffect(overflowPx, stickToBottom) {
         if (stickToBottom && overflowPx > 0) {
-            listState.scrollBy(overflowPx.toFloat())
+            // LazyListState has no public scrollBy(); scroll { } hands us a
+            // ScrollScope whose scrollBy(pixels) scrolls FORWARD (down, toward
+            // the end of the list) - exactly the bottom-pinning we need.
+            listState.scroll { scrollBy(overflowPx.toFloat()) }
         }
     }
 
