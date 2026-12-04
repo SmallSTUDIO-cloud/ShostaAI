@@ -53,6 +53,10 @@ jobs:
             :app:testDebugUnitTest --tests "ai.shosta.app.ui.markdown.MarkdownParserTest" \
             2>&1 | tee markdown-tests.log | tail -30
 
+      - name: Surface Markdown test failures as annotations
+        if: always()
+        run: python3 scripts/ci-surface-test-failures.py markdown-tests.log
+
       - name: Surface errors as annotations (log blobs are not always fetchable)
         if: always()
         run: |
@@ -184,6 +188,10 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee unit-tests.log
+
+      - name: Surface unit-test failures as annotations
+        if: always()
+        run: python3 scripts/ci-surface-test-failures.py unit-tests.log
 
       - name: Upload unit-test log
         if: always()
