@@ -21,10 +21,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
+
+#include "utf8_stream.h" // StreamDecoder: token pieces -> safe UTF-16 (P4 JNI audit)
 
 struct llama_model;
 struct llama_context;
@@ -111,9 +114,21 @@ public:
 
     // Advances generation by one step. On each call it decodes any pending
     // prefill tokens, then samples exactly one new token and returns its
-    // text piece. Sets *done when the turn finished (EOS / cap / abort) and
-    // *aborted when the user stopped it. Returns "" when done.
-    std::string generate_next(bool *done, bool *aborted, std::string *err);
+    // text as UTF-16 (safe for any Unicode: Bengali, Arabic, emoji, math
+    // symbols - see utf8_stream.h). Sets *done when the turn finished
+    // (EOS / cap / abort) and *aborted when the user stopped it. Returns
+    // "" when there is no new text (e.g. a prefill chunk was processed).
+    std::u16string generate_next(bool *done, bool *aborted, std::string *err);
+
+    // Batched generation (Prototype 002, P5-A): runs up to `max_tokens`
+    // decode steps in ONE native call, stopping early after `max_ms`
+    // milliseconds of compute. The abort flag is checked between every
+    // token, so user cancellation latency stays bounded by a single token
+    // step - Stop responsiveness is identical to generate_next(). Returns
+    // the concatenated UTF-16 text of all tokens produced. Never blocks
+    // the UI thread when called from the IO dispatcher.
+    std::u16string generate_batch(bool *done, bool *aborted, std::string *err,
+                                  int max_tokens, int64_t max_ms);
 
     // Thread-safe: may be called from the UI thread while generate_next runs.
     void request_abort();
@@ -146,6 +161,11 @@ private:
     void reset_turn_state();
     TurnResult do_start_turn(const std::vector<Message> &history, bool allow_trim, std::string *err);
 
+    // One generation step: decode the previously-sampled token (if any),
+    // process at most one prefill chunk, then sample one new token and
+    // return its UTF-16 text. Shared by generate_next() and generate_batch().
+    std::u16string step_once(bool *done, bool *aborted, std::string *err);
+
     llama_model  *model_   = nullptr;
     llama_context *ctx_    = nullptr;
     llama_memory_i *mem_   = nullptr;
@@ -159,6 +179,20 @@ private:
 
     EngineParams params_;
     std::atomic<bool> abort_flag_{false};
+
+    // Chat-template timestamp pinned at model-load time (perf investigation
+    // 001, E3 item 3): the rendered prompt embeds the date from inputs.now,
+    // so re-fetching now() per turn would trigger a spurious full re-prefill
+    // when the date rolls over mid-session. Pinning keeps the prompt stable
+    // for the whole session; same-day chats are semantically unchanged.
+    std::chrono::system_clock::time_point session_now_ =
+        std::chrono::system_clock::now();
+
+    // Incremental UTF-8 decoder for the CURRENT assistant turn: token pieces
+    // can split multi-byte characters (emoji, Bengali, ...) at token
+    // boundaries, so we keep the dangling tail here until the next piece
+    // arrives. Reset per turn. Never silently drops bytes (see utf8_stream.h).
+    utf8::StreamDecoder utf8_dec_;
 
     // KV-state bookkeeping for incremental multi-turn chat
     std::vector<int32_t> state_tokens_;  // tokens already present in the KV/recurrent state (seq 0)

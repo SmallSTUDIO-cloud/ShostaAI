@@ -23,6 +23,7 @@
 
 #include <unistd.h>
 #include <sys/stat.h>
+#include <fcntl.h> // posix_fadvise (page-cache prefetch for the mmapped model)
 
 #include <cstdarg>
 
@@ -198,6 +199,26 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     model_fd_ = dup_fd;
     model_file_ = f;
 
+    // E3 item 3: pin the chat-template timestamp for this model session so
+    // the rendered prompt (and therefore the KV state) stays stable even if
+    // the date rolls over mid-conversation.
+    session_now_ = std::chrono::system_clock::now();
+
+    // Prototype 002 (P5-C, memory access patterns): the first prefill of a
+    // freshly mmapped model touches every weight page for the first time, so
+    // on cold caches the first token waits on a storm of major page faults
+    // (storage reads). POSIX_FADV_WILLNEED asks the kernel to start pulling
+    // the file into the page cache in the background NOW, overlapping the
+    // context allocation and the user's first keystrokes with the I/O.
+    // Best-effort: FUSE/sdcardfs providers may ignore it - never fatal.
+#if defined(POSIX_FADV_WILLNEED)
+    if (posix_fadvise(model_fd_, 0, 0, POSIX_FADV_WILLNEED) == 0) {
+        SHOSTA_LOGI("page-cache prefetch hint sent for the model file (POSIX_FADV_WILLNEED)");
+    } else {
+        SHOSTA_LOGW("posix_fadvise(WILLNEED) failed: %s (best-effort, ignored)", strerror(errno));
+    }
+#endif
+
     if (llama_model_has_encoder(model_)) {
         unload();
         return fail("this GGUF contains a vision encoder; Shosta AI prototype 001 is text-only");
@@ -323,7 +344,8 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     inputs.use_jinja = true;
     inputs.enable_thinking = params_.enable_thinking;
     inputs.reasoning_format = COMMON_REASONING_FORMAT_NONE;
-    inputs.now = std::chrono::system_clock::now();
+    // Pinned at load time - see session_now_ in the header (E3 item 3).
+    inputs.now = session_now_;
 
     common_chat_params cp = common_chat_templates_apply(tmpls_, inputs);
     const std::string prompt = cp.prompt.str();
@@ -424,10 +446,11 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     t_first_token_us_ = 0;
     t_prefill_start_us_ = 0;
     prefill_accum_us_ = 0;
+    utf8_dec_.reset(); // fresh assistant message: no dangling UTF-8 tail carries over
     return TurnResult::OK;
 }
 
-std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
+std::u16string Engine::step_once(bool *done, bool *aborted, std::string *err) {
     *done = false;
     *aborted = false;
     if (err) err->clear();
@@ -435,12 +458,12 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
     if (!turn_active_) {
         *done = true;
         if (err) *err = "no active turn";
-        return "";
+        return std::u16string();
     }
 
     // Helper: end the current turn cleanly (frees the sampler; KV state is
     // kept for the next turn unless marked dirty).
-    auto finish = [&](bool is_done, bool is_aborted) -> std::string {
+    auto finish = [&](bool is_done, bool is_aborted) -> std::u16string {
         *done = is_done;
         *aborted = is_aborted;
         turn_active_ = false;
@@ -461,10 +484,10 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
                     (long long)stats_.new_tokens, (long long)stats_.reused_tokens,
                     (long long)stats_.prefill_ms, stats_.prefill_tps,
                     stats_.full_reprefill ? 1 : 0);
-        return "";
+        return std::u16string();
     };
 
-    auto fatal = [&](const std::string &msg) -> std::string {
+    auto fatal = [&](const std::string &msg) -> std::u16string {
         kv_dirty_ = true;
         if (err) *err = msg;
         *done = true;
@@ -553,7 +576,7 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
         pending_off_ += (size_t)chunk;
 
         if (pending_off_ < pending_.size()) {
-            return ""; // more prefill queued; caller will call us again
+            return std::u16string(); // more prefill queued; caller will call us again
         }
         t_prefill_end_us_ = now_us();
         stats_.prefill_ms = prefill_accum_us_ / 1000;
@@ -588,7 +611,59 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
 
     just_sampled_ = true;
     just_sampled_tok_ = tok;
-    return piece;
+
+    // P4 JNI audit fix: token pieces are STANDARD UTF-8 and can split a
+    // multi-byte character (emoji, Bengali, ...) across two tokens. Decode
+    // through the persistent stream decoder (holds the dangling tail) and
+    // hand JNI real UTF-16 - never NewStringUTF() on raw bytes.
+    std::u16string out;
+    utf8_dec_.append(piece.data(), piece.size(), out);
+    return out;
+}
+
+std::u16string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
+    std::u16string out = step_once(done, aborted, err);
+    if (*done || *aborted) {
+        // Turn ended: any still-dangling incomplete UTF-8 sequence becomes a
+        // visible U+FFFD instead of being silently discarded.
+        utf8_dec_.flush(out);
+    }
+    return out;
+}
+
+std::u16string Engine::generate_batch(bool *done, bool *aborted, std::string *err,
+                                      int max_tokens, int64_t max_ms) {
+    *done = false;
+    *aborted = false;
+    if (err) err->clear();
+
+    std::u16string out;
+    if (!turn_active_) {
+        *done = true;
+        if (err) *err = "no active turn";
+        return out;
+    }
+
+    // P5-A batched generation: ONE JNI call produces up to max_tokens steps,
+    // bounded also by max_ms of compute. The abort flag is checked between
+    // EVERY step (step_once checks it at entry, and the ggml abort callback
+    // interrupts llama_process itself), so Stop latency stays bounded by one
+    // token - batching never sacrifices cancellation.
+    const int64_t t0 = now_us();
+    int steps = 0;
+    while (true) {
+        out += step_once(done, aborted, err);
+        steps++;
+        if (*done || *aborted) break;
+        if (err && !err->empty()) break; // fatal error already ends the turn
+        if (max_tokens > 0 && steps >= max_tokens) break;
+        if (max_ms > 0 && (now_us() - t0) >= max_ms * 1000) break;
+    }
+
+    if (*done || *aborted) {
+        utf8_dec_.flush(out);
+    }
+    return out;
 }
 
 void Engine::request_abort() {
@@ -620,6 +695,7 @@ void Engine::clear_context() {
     just_sampled_ = false;
     just_sampled_tok_ = -1;
     kv_dirty_ = false;
+    utf8_dec_.reset();
 }
 
 void Engine::unload() {

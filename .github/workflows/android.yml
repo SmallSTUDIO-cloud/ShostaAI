@@ -46,6 +46,13 @@ jobs:
           ./gradlew --no-daemon --stacktrace \
             :app:compileDebugKotlin :app:compileDebugUnitTestKotlin 2>&1 | tee kotlin-check.log
 
+      - name: Run Markdown parser unit tests (P4, fast JVM tests)
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace \
+            :app:testDebugUnitTest --tests "ai.shosta.app.ui.markdown.MarkdownParserTest" \
+            2>&1 | tee markdown-tests.log | tail -30
+
       - name: Surface errors as annotations (log blobs are not always fetchable)
         if: always()
         run: |
@@ -70,6 +77,23 @@ jobs:
           name: kotlin-check-log
           path: kotlin-check.log
           if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
+  # Job 0b: host unit tests for the native Unicode layer
+  # (app/src/main/cpp/utf8_stream.h - streaming UTF-8 -> UTF-16 decoder and
+  # MUTF-8 conversions used by every JNI string boundary). Pure C++17 logic
+  # with no Android/llama dependencies, so it compiles and runs on the bare
+  # runner in seconds. Guards the P4 "no mojibake for Bengali/Arabic/emoji"
+  # requirement on every push.
+  # ---------------------------------------------------------------------
+  native-utf8-tests:
+    name: Native UTF-8 layer tests (host)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build + run utf8_stream host tests
+        run: bash scripts/run-native-tests.sh
 
   # ---------------------------------------------------------------------
   # Job 1: the model spec (exact repo / file / size / SHA-256) must match

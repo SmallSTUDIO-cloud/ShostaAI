@@ -305,15 +305,17 @@ and *is* thread-sensitive.
 
 | # | Change | Expected effect | Label | Risk |
 |---|---|---|---|---|
-| 1 | **MADV_WILLNEED / readahead on the model fd during load + first turn** | fewer major faults during decode | ESTIMATE: 5–15% decode | very low |
-| 2 | **Split prefill vs decode threads** (`n_threads_batch` > `n_threads`) | prefill up to ~2× faster on 4 cores; decode unchanged | ESTIMATE: msg-1 latency −0.5–1.5 s | low (API exists, verified) |
-| 3 | **Keep template date stable within a session** (pin `inputs.now` to the turn-start time already captured; or omit date if template allows) | avoids spurious full re-prefills | ESTIMATE: removes 1 turn in ~N of random | low; changes nothing semantically for same-day chats |
+| 1 | **Page-cache readahead on the model fd during load** (implemented as `posix_fadvise(POSIX_FADV_WILLNEED)` - the portable form of MADV_WILLNEED readahead, issued in `load_model()` right after the mmap is set up; best-effort, ignored on FUSE providers) | fewer major faults during decode | ESTIMATE: 5–15% decode | very low |
+| 2 | **Split prefill vs decode threads** (`n_threads_batch` > `n_threads`; implemented: normalized at load time, live-tunable via `nativeSetThreads` + the perf probe script) | prefill up to ~2× faster on 4 cores; decode unchanged | ESTIMATE: msg-1 latency −0.5–1.5 s | low (API exists, verified) |
+| 3 | **Keep template date stable within a session** (implemented: `inputs.now` pinned to a `session_now_` captured at model-load time, so a date rollover mid-conversation can no longer trigger a spurious full re-prefill) | avoids spurious full re-prefills | ESTIMATE: removes 1 turn in ~N of random | low; changes nothing semantically for same-day chats |
 | 4 | **arm64 variant kernels** (`GGML_CPU_ALL_VARIANTS=ON` for the arm64 ABI only) | better Q4_K GEMV on arm64 | ESTIMATE: 10–30% decode on arm64 | medium (new code path; needs on-device validation; ARMv7 build untouched) |
 | 5 | **n_ubatch/n_batch tuning for prefill** (256→512) | fewer prefill chunks, better GEMM utilization | ESTIMATE: small prefill gain | low |
 | 6 | **Do not** enable Vulkan/OpenCL | — | — | forbidden by rules until a verified spike proves Qwen3.5-class GPU execution on Adreno 506 |
 | 7 | **Do not** raise context beyond need | RAM/trim behaviour unchanged at 1024 | — | — |
 
-Items 1–3 and 5 are implemented or scripted in this change set; item 4 is
+Items 1–3 are implemented in this branch (Prototype 002 work). Item 5 stays
+at 256 by design for now - `n_batch` bounds transient prefill RAM on 32-bit
+devices, so raising it needs an on-device measurement first. Item 4 is
 recommended as the next experiment *behind an explicit build flag* with
 on-device A/B measurement.
 

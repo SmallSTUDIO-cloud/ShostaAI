@@ -26,10 +26,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import ai.shosta.app.ui.markdown.MarkdownContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,11 +82,38 @@ fun ChatArea(
     }
 
     val listState = rememberLazyListState()
-    val lastTextLength = messages.lastOrNull()?.text?.length ?: 0
-    LaunchedEffect(messages.size, lastTextLength, generating) {
-        // Only auto-scroll when the user is already near the bottom.
-        if (messages.isNotEmpty() && !listState.canScrollForward) {
+
+    // --- Fixed auto-scroll policy (P4) -------------------------------------
+    // 1. "Sticky" tracks whether the user is parked at the bottom. While the
+    //    user scrolls, we re-evaluate only when the scroll settles; being at
+    //    the bottom (canScrollForward == false) re-arms stickiness.
+    // 2. A new message animates into view when sticky.
+    // 3. Streaming growth pins the bottom edge with instant scrollBy driven by
+    //    measured layout overflow - no animation fights the token stream, and
+    //    tall bubbles stay fully visible while they grow.
+    var stickToBottom by remember { mutableStateOf(true) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (!listState.isScrollInProgress) {
+            stickToBottom = !listState.canScrollForward
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty() && stickToBottom) {
             listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    val overflowPx by remember(listState) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            if (last == null) 0 else (last.offset + last.size) - info.viewportEndOffset
+        }
+    }
+    LaunchedEffect(overflowPx, stickToBottom) {
+        if (stickToBottom && overflowPx > 0) {
+            listState.scrollBy(overflowPx.toFloat())
         }
     }
 
@@ -103,28 +133,38 @@ fun ChatArea(
 private fun ChatBubble(msg: ChatMessage) {
     when (msg.role) {
         Role.USER -> Bubble(
-            text = msg.text,
             containerColor = MaterialTheme.colorScheme.primaryContainer,
             contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             align = Alignment.End,
             shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp),
             statsLine = null,
-        )
+        ) {
+            Text(text = msg.text, color = MaterialTheme.colorScheme.onPrimaryContainer, style = MaterialTheme.typography.bodyLarge)
+        }
 
         Role.ASSISTANT -> {
-            val display = when {
-                msg.streaming && msg.text.isEmpty() -> "…"
-                msg.streaming -> msg.text + " \u258C"
-                else -> msg.text
-            }
+            val contentColor = MaterialTheme.colorScheme.onSurfaceVariant
             Bubble(
-                text = display,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                contentColor = contentColor,
                 align = Alignment.Start,
                 shape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp),
                 statsLine = msg.statsLine,
-            )
+            ) {
+                if (msg.streaming && msg.text.isEmpty()) {
+                    Text("…", color = contentColor, style = MaterialTheme.typography.bodyLarge)
+                } else {
+                    // Markdown rendering + streaming cursor live entirely in
+                    // the render path: msg.text itself never contains the
+                    // cursor glyph, so saved history stays clean.
+                    MarkdownContent(
+                        messageId = msg.id,
+                        text = msg.text,
+                        streaming = msg.streaming,
+                        contentColor = contentColor,
+                    )
+                }
+            }
         }
 
         Role.INFO -> Column(
@@ -142,24 +182,25 @@ private fun ChatBubble(msg: ChatMessage) {
         }
 
         Role.ERROR -> Bubble(
-            text = msg.text,
             containerColor = MaterialTheme.colorScheme.errorContainer,
             contentColor = MaterialTheme.colorScheme.onErrorContainer,
             align = Alignment.Start,
             shape = RoundedCornerShape(14.dp),
             statsLine = null,
-        )
+        ) {
+            Text(text = msg.text, color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyLarge)
+        }
     }
 }
 
 @Composable
 private fun Bubble(
-    text: String,
     containerColor: androidx.compose.ui.graphics.Color,
     contentColor: androidx.compose.ui.graphics.Color,
     align: Alignment.Horizontal,
     shape: androidx.compose.foundation.shape.CornerBasedShape,
     statsLine: String?,
+    content: @Composable () -> Unit,
 ) {
     Column(
         Modifier.fillMaxWidth(),
@@ -171,7 +212,7 @@ private fun Bubble(
             modifier = Modifier.fillMaxWidth(0.87f),
         ) {
             Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(text = text, color = contentColor, style = MaterialTheme.typography.bodyLarge)
+                content()
                 if (statsLine != null) {
                     Spacer(Modifier.height(4.dp))
                     Text(

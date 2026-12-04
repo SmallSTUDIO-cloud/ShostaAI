@@ -3,6 +3,8 @@ package ai.shosta.app.chat
 import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.engine.ShostaEngineException
 import android.app.Application
+import android.os.SystemClock
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -23,6 +25,17 @@ import java.util.concurrent.atomic.AtomicLong
  * no canned or networked replies anywhere in this class.
  */
 class ChatViewModel(app: Application) : AndroidViewModel(app) {
+
+    private companion object {
+        /** P5-A: max decode steps produced per native batch JNI call. */
+        const val BATCH_MAX_TOKENS = 24
+
+        /** P5-A: time budget (ms) per batch call - keeps JNI calls short on fast devices. */
+        const val BATCH_MAX_MS = 120L
+
+        /** P5-B: minimum gap between visible UI updates (~11 Hz), decoupled from token rate. */
+        const val PUBLISH_INTERVAL_MS = 90L
+    }
 
     private val idSeq = AtomicLong(0)
 
@@ -67,6 +80,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         generationJob = viewModelScope.launch(Dispatchers.Default) {
             val builder = StringBuilder()
+            var lastPublishMs = 0L
+            var publishes = 0
+            var firstTextMs = -1L
+            val startMs = SystemClock.uptimeMillis()
             try {
                 // history includes the fresh user message (appended above)
                 val history = modelHistory()
@@ -77,42 +94,67 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 while (isActive) {
-                    val step = withContext(Dispatchers.IO) { LlamaEngine.generateNext() }
-                    if (step.done) {
-                        val stats = LlamaEngine.stats()
-                        val statsLine = buildString {
-                            if (stats.tokens > 0) {
-                                append("${stats.tokens} tokens")
-                                if (stats.tokensPerSecond > 0) append(" · ${String.format("%.2f", stats.tokensPerSecond)} tok/s")
-                            }
-                            if (stats.firstTokenMs >= 0) append(" · first token ${stats.firstTokenMs} ms")
-                            if (stats.newTokens > 0) {
-                                append(" · prompt ${stats.newTokens} tok")
-                                if (stats.prefillTokensPerSecond > 0) {
-                                    append(" @ ${String.format("%.1f", stats.prefillTokensPerSecond)} tok/s")
-                                }
-                            }
-                        }.ifBlank { null }
+                    // P5-A: one JNI call yields up to BATCH_MAX_TOKENS decode
+                    // steps (bounded by BATCH_MAX_MS). The native abort flag is
+                    // checked between EVERY token, so Stop responsiveness is
+                    // unchanged; only JNI/coroutine overhead per token drops.
+                    val step = withContext(Dispatchers.IO) {
+                        LlamaEngine.generateBatch(BATCH_MAX_TOKENS, BATCH_MAX_MS)
+                    }
+                    if (step.text.isNotEmpty()) builder.append(step.text)
+                    val terminal = step.done || step.aborted
 
-                        updateLast { msg ->
-                            val finalText = if (builder.isEmpty() && step.aborted) {
-                                "(stopped before any output)"
-                            } else {
-                                builder.toString()
+                    // P5-B: publish at most ~11 visible updates/second,
+                    // independent of the token arrival rate; terminals always
+                    // publish so the final text + stats line are never delayed.
+                    val nowMs = SystemClock.uptimeMillis()
+                    if (terminal || nowMs - lastPublishMs >= PUBLISH_INTERVAL_MS) {
+                        lastPublishMs = nowMs
+                        publishes++
+                        if (firstTextMs < 0 && builder.isNotEmpty()) firstTextMs = nowMs - startMs
+                        if (terminal) {
+                            val stats = LlamaEngine.stats()
+                            val statsLine = buildString {
+                                if (stats.tokens > 0) {
+                                    append("${stats.tokens} tokens")
+                                    if (stats.tokensPerSecond > 0) append(" · ${String.format("%.2f", stats.tokensPerSecond)} tok/s")
+                                }
+                                if (stats.firstTokenMs >= 0) append(" · first token ${stats.firstTokenMs} ms")
+                                if (stats.newTokens > 0) {
+                                    append(" · prompt ${stats.newTokens} tok")
+                                    if (stats.prefillTokensPerSecond > 0) {
+                                        append(" @ ${String.format("%.1f", stats.prefillTokensPerSecond)} tok/s")
+                                    }
+                                }
+                            }.ifBlank { null }
+
+                            updateLast { msg ->
+                                val finalText = if (builder.isEmpty() && step.aborted) {
+                                    "(stopped before any output)"
+                                } else {
+                                    builder.toString()
+                                }
+                                msg.copy(text = finalText, streaming = false, statsLine = statsLine)
                             }
-                            msg.copy(text = finalText, streaming = false, statsLine = statsLine)
+                        } else {
+                            val snapshot = builder.toString()
+                            updateLast { it.copy(text = snapshot, streaming = true) }
                         }
-                        if (step.aborted) {
-                            append(ChatMessage(idSeq.incrementAndGet(), Role.INFO, "Generation stopped."))
-                        }
+                    }
+                    if (step.aborted) {
+                        append(ChatMessage(idSeq.incrementAndGet(), Role.INFO, "Generation stopped."))
                         break
                     }
-                    if (step.token.isNotEmpty()) {
-                        builder.append(step.token)
-                        val snapshot = builder.toString()
-                        updateLast { it.copy(text = snapshot, streaming = true) }
-                    }
+                    if (step.done) break
                 }
+
+                // P5-D: user-visible streaming latency, separated from native
+                // inference speed (which the engine logs as ShostaEngine lines).
+                Log.i(
+                    "ShostaUI",
+                    "turn: publishes=$publishes firstTextMs=$firstTextMs " +
+                        "totalMs=${SystemClock.uptimeMillis() - startMs}"
+                )
             } catch (e: ShostaEngineException) {
                 val message = e.message ?: "generation failed"
                 updateLast { it.copy(text = message, streaming = false, role = Role.ERROR) }

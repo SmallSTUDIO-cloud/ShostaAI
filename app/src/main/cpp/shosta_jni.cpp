@@ -13,6 +13,7 @@
 #include <android/log.h>
 
 #include "shosta_engine.h"
+#include "utf8_stream.h" // MUTF-8/UTF-8 conversions + UTF-16 string building (P4 audit)
 
 #include <cstdio>
 #include <functional>
@@ -29,15 +30,37 @@ namespace {
 JavaVM *g_jvm = nullptr;
 jclass g_exc_class = nullptr; // global ref: ai/shosta/app/engine/ShostaEngineException
 
+// ---------------------------------------------------------------------------
+// P4 JNI-audit string helpers.
+//
+// NewStringUTF() takes MODIFIED UTF-8, but llama.cpp speaks standard UTF-8.
+// Any 4-byte character (emoji, many CJK extensions, math alphanumeric
+// symbols) is invalid MUTF-8 and corrupts or crashes through NewStringUTF.
+// All native -> Java strings therefore go through UTF-16 + NewString().
+// All Java -> native strings (GetStringUTFChars) are converted MUTF-8 ->
+// UTF-8 before they reach the tokenizer. ThrowNew() also takes MUTF-8, so
+// error messages are converted too.
+// ---------------------------------------------------------------------------
+jstring new_jstring_utf16(JNIEnv *env, const std::u16string &s) {
+    return env->NewString(reinterpret_cast<const jchar *>(s.data()), (jsize)s.size());
+}
+
+jstring new_jstring_utf8(JNIEnv *env, const std::string &s) {
+    return new_jstring_utf16(env, shosta::utf8::to_utf16(s.data(), s.size()));
+}
+
 void throw_engine(JNIEnv *env, const std::string &msg) {
     SHOSTA_LOGE("%s", msg.c_str());
+    // ThrowNew() takes MUTF-8; convert so non-ASCII detail in error messages
+    // (e.g. quoted model text) can never corrupt the exception path.
+    const std::string mutf8 = shosta::utf8::utf8_to_mutf8(msg);
     if (g_exc_class) {
-        env->ThrowNew(g_exc_class, msg.c_str());
+        env->ThrowNew(g_exc_class, mutf8.c_str());
         return;
     }
     if (env->ExceptionCheck()) env->ExceptionClear();
     jclass cls = env->FindClass("java/lang/IllegalStateException");
-    if (cls) env->ThrowNew(cls, msg.c_str());
+    if (cls) env->ThrowNew(cls, mutf8.c_str());
 }
 
 shosta::Engine *eng(jlong handle) {
@@ -90,8 +113,17 @@ std::vector<shosta::Message> read_history(JNIEnv *env, jobjectArray roles, jobje
             return {};
         }
         const char *cr = env->GetStringUTFChars(jr, nullptr);
+        const jsize rlen = env->GetStringUTFLength(jr);
         const char *cc = env->GetStringUTFChars(jc, nullptr);
-        history.push_back(shosta::Message{cr ? cr : "", cc ? cc : ""});
+        const jsize clen = env->GetStringUTFLength(jc);
+        // P4 JNI-audit fix: GetStringUTFChars returns MODIFIED UTF-8 (user-typed
+        // emoji arrive as surrogate-pair encodings, which are invalid UTF-8).
+        // Convert to standard UTF-8 before the tokenizer sees it, using the
+        // exact JNI length (MUTF-8 may contain no raw NULs, but length-exact
+        // is always correct).
+        history.push_back(shosta::Message{
+            cr ? shosta::utf8::mutf8_to_utf8(cr, (size_t)rlen) : std::string(),
+            cc ? shosta::utf8::mutf8_to_utf8(cc, (size_t)clen) : std::string()});
         env->ReleaseStringUTFChars(jr, cr);
         env->ReleaseStringUTFChars(jc, cc);
         env->DeleteLocalRef(jr);
@@ -205,7 +237,7 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeGenerateNext(JNIEnv *env, jobject,
                                                          jbooleanArray aborted_out) {
     bool done = false, aborted = false;
     std::string err;
-    std::string piece = eng(handle)->generate_next(&done, &aborted, &err);
+    std::u16string piece = eng(handle)->generate_next(&done, &aborted, &err);
 
     const jboolean d = done ? JNI_TRUE : JNI_FALSE;
     const jboolean a = aborted ? JNI_TRUE : JNI_FALSE;
@@ -220,7 +252,37 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeGenerateNext(JNIEnv *env, jobject,
         throw_engine(env, err);
         return nullptr;
     }
-    return env->NewStringUTF(piece.c_str());
+    // P4 audit fix: UTF-16 + NewString (NOT NewStringUTF on raw UTF-8 bytes,
+    // which corrupts/crashes on any 4-byte character such as emoji).
+    return new_jstring_utf16(env, piece);
+}
+
+JNIEXPORT jstring JNICALL
+Java_ai_shosta_app_engine_LlamaEngine_nativeGenerateBatch(JNIEnv *env, jobject,
+                                                          jlong handle,
+                                                          jbooleanArray done_out,
+                                                          jbooleanArray aborted_out,
+                                                          jint max_tokens,
+                                                          jlong max_ms) {
+    bool done = false, aborted = false;
+    std::string err;
+    std::u16string text = eng(handle)->generate_batch(&done, &aborted, &err,
+                                                      (int)max_tokens, (long long)max_ms);
+
+    const jboolean d = done ? JNI_TRUE : JNI_FALSE;
+    const jboolean a = aborted ? JNI_TRUE : JNI_FALSE;
+    if (done_out && env->GetArrayLength(done_out) > 0) {
+        env->SetBooleanArrayRegion(done_out, 0, 1, &d);
+    }
+    if (aborted_out && env->GetArrayLength(aborted_out) > 0) {
+        env->SetBooleanArrayRegion(aborted_out, 0, 1, &a);
+    }
+
+    if (!err.empty()) {
+        throw_engine(env, err);
+        return nullptr;
+    }
+    return new_jstring_utf16(env, text);
 }
 
 JNIEXPORT void JNICALL
@@ -246,7 +308,7 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeUnload(JNIEnv *, jobject, jlong hand
 
 JNIEXPORT jstring JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeMemoryInfo(JNIEnv *env, jobject, jlong handle) {
-    if (!eng(handle)) return env->NewStringUTF("");
+    if (!eng(handle)) return new_jstring_utf16(env, std::u16string());
     const shosta::MemoryInfo mi = eng(handle)->memory_info();
     char buf[384];
     snprintf(buf, sizeof(buf),
@@ -256,13 +318,15 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeMemoryInfo(JNIEnv *env, jobject, jlo
              (long long)mi.vm_size_kb, (long long)mi.model_file_bytes,
              (long long)mi.rss_anon_kb, (long long)mi.rss_file_kb,
              (long long)mi.shared_clean_kb);
-    return env->NewStringUTF(buf);
+    // ASCII-only content, but route through the safe helper for consistency.
+    return new_jstring_utf8(env, buf);
 }
 
 JNIEXPORT jstring JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeSystemInfo(JNIEnv *env, jobject) {
     shosta::Engine tmp; // system_info() works without a loaded model
-    return env->NewStringUTF(tmp.system_info().c_str());
+    // system_info() reads /proc/cpuinfo; keep the UTF-8-safe path regardless.
+    return new_jstring_utf8(env, tmp.system_info());
 }
 
 JNIEXPORT jdoubleArray JNICALL

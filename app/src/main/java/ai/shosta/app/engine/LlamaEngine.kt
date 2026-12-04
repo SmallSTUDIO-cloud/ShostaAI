@@ -29,8 +29,13 @@ data class EngineParams(
     val enableThinking: Boolean = false,
 )
 
-/** One generation step: a token piece plus terminal flags. */
-data class GenStep(val token: String, val done: Boolean, val aborted: Boolean)
+/**
+ * One generation step (or batch): the decoded text produced plus terminal
+ * flags. [text] is proper UTF-16 (any Unicode: Bengali, Arabic, emoji, math
+ * symbols) decoded natively through a persistent streaming decoder, so
+ * multi-byte characters split across token boundaries are never corrupted.
+ */
+data class GenStep(val text: String, val done: Boolean, val aborted: Boolean)
 
 /** Result of starting a conversation turn. */
 data class TurnStart(val trimmed: Boolean)
@@ -149,8 +154,26 @@ object LlamaEngine {
                 val h = ensureInit()
                 val done = booleanArrayOf(false)
                 val aborted = booleanArrayOf(false)
-                val token = nativeGenerateNext(h, done, aborted) ?: ""
-                GenStep(token = token, done = done[0], aborted = aborted[0])
+                val text = nativeGenerateNext(h, done, aborted) ?: ""
+                GenStep(text = text, done = done[0], aborted = aborted[0])
+            }
+        }
+
+    /**
+     * Batched generation (Prototype 002, P5-A): produces up to [maxTokens]
+     * decode steps in ONE JNI call, also bounded by [maxMs] milliseconds of
+     * compute. The native abort flag is checked between every token, so Stop
+     * stays as responsive as the per-token API. Returns the concatenated text
+     * of everything produced in the batch ("" while only prefill was done).
+     */
+    suspend fun generateBatch(maxTokens: Int, maxMs: Long): GenStep =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val h = ensureInit()
+                val done = booleanArrayOf(false)
+                val aborted = booleanArrayOf(false)
+                val text = nativeGenerateBatch(h, done, aborted, maxTokens, maxMs) ?: ""
+                GenStep(text = text, done = done[0], aborted = aborted[0])
             }
         }
 
@@ -250,6 +273,7 @@ object LlamaEngine {
     )
     private external fun nativeStartTurn(handle: Long, roles: Array<String>, contents: Array<String>): Int
     private external fun nativeGenerateNext(handle: Long, doneOut: BooleanArray, abortedOut: BooleanArray): String?
+    private external fun nativeGenerateBatch(handle: Long, doneOut: BooleanArray, abortedOut: BooleanArray, maxTokens: Int, maxMs: Long): String?
     private external fun nativeAbort(handle: Long)
     private external fun nativeSetThreads(handle: Long, nThreads: Int, nThreadsBatch: Int): Boolean
     private external fun nativeClearContext(handle: Long)
