@@ -86,6 +86,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 if (stats.tokensPerSecond > 0) append(" · ${String.format("%.2f", stats.tokensPerSecond)} tok/s")
                             }
                             if (stats.firstTokenMs >= 0) append(" · first token ${stats.firstTokenMs} ms")
+                            if (stats.newTokens > 0) {
+                                append(" · prompt ${stats.newTokens} tok")
+                                if (stats.prefillTokensPerSecond > 0) {
+                                    append(" @ ${String.format("%.1f", stats.prefillTokensPerSecond)} tok/s")
+                                }
+                            }
                         }.ifBlank { null }
 
                         updateLast { msg ->

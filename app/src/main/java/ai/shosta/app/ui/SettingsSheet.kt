@@ -122,8 +122,10 @@ fun SettingsSheet(
                 }
             }
             Text(
-                "8 little Cortex-A53 cores: 3-4 threads is typically best. " +
-                    "Fewer threads run cooler; more threads run faster.",
+                "Generation is memory-bandwidth-bound on this device, so 1-4 threads " +
+                    "usually measure the same; threads mainly speed up prompt " +
+                    "processing (the wait before the first token). Compare with the " +
+                    "per-message stats and Settings > Diagnostics.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

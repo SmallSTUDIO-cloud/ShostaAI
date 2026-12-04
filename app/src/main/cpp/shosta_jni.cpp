@@ -228,6 +228,12 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeAbort(JNIEnv *, jobject, jlong handl
     if (eng(handle)) eng(handle)->request_abort();
 }
 
+JNIEXPORT jboolean JNICALL
+Java_ai_shosta_app_engine_LlamaEngine_nativeSetThreads(JNIEnv *, jobject, jlong handle,
+                                                       jint nThreads, jint nThreadsBatch) {
+    return (eng(handle) && eng(handle)->set_threads(nThreads, nThreadsBatch)) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeClearContext(JNIEnv *, jobject, jlong handle) {
     if (eng(handle)) eng(handle)->clear_context();
@@ -242,11 +248,14 @@ JNIEXPORT jstring JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeMemoryInfo(JNIEnv *env, jobject, jlong handle) {
     if (!eng(handle)) return env->NewStringUTF("");
     const shosta::MemoryInfo mi = eng(handle)->memory_info();
-    char buf[256];
+    char buf[384];
     snprintf(buf, sizeof(buf),
-             "rss_kb=%lld\npeak_kb=%lld\nvm_size_kb=%lld\nmodel_file_bytes=%lld",
+             "rss_kb=%lld\npeak_kb=%lld\nvm_size_kb=%lld\nmodel_file_bytes=%lld\n"
+             "rss_anon_kb=%lld\nrss_file_kb=%lld\nrss_shmem_kb=%lld",
              (long long)mi.rss_kb, (long long)mi.peak_kb,
-             (long long)mi.vm_size_kb, (long long)mi.model_file_bytes);
+             (long long)mi.vm_size_kb, (long long)mi.model_file_bytes,
+             (long long)mi.rss_anon_kb, (long long)mi.rss_file_kb,
+             (long long)mi.shared_clean_kb);
     return env->NewStringUTF(buf);
 }
 
@@ -258,19 +267,28 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeSystemInfo(JNIEnv *env, jobject) {
 
 JNIEXPORT jdoubleArray JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeStats(JNIEnv *env, jobject, jlong handle) {
-    jdoubleArray out = env->NewDoubleArray(6);
+    // 11 doubles: [0] tokens [1] seconds [2] tok/s [3] first_token_ms
+    //             [4] prompt_tokens [5] kv_positions
+    //             [6] new_tokens [7] reused_tokens [8] prefill_ms
+    //             [9] prefill_tps [10] full_reprefill(0/1)
+    jdoubleArray out = env->NewDoubleArray(11);
     if (!out) return nullptr;
-    jdouble values[6] = {0, 0, 0, -1, 0, 0};
+    jdouble values[11] = {0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0};
     if (eng(handle)) {
         const shosta::GenerationStats s = eng(handle)->stats();
-        values[0] = s.tokens_generated;
-        values[1] = s.seconds;
-        values[2] = s.tokens_per_second;
-        values[3] = (double)s.first_token_ms;
-        values[4] = (double)s.prompt_tokens;
-        values[5] = (double)s.kv_positions;
+        values[0]  = s.tokens_generated;
+        values[1]  = s.seconds;
+        values[2]  = s.tokens_per_second;
+        values[3]  = (double)s.first_token_ms;
+        values[4]  = (double)s.prompt_tokens;
+        values[5]  = (double)s.kv_positions;
+        values[6]  = (double)s.new_tokens;
+        values[7]  = (double)s.reused_tokens;
+        values[8]  = (double)s.prefill_ms;
+        values[9]  = (double)s.prefill_tps;
+        values[10] = s.full_reprefill ? 1.0 : 0.0;
     }
-    env->SetDoubleArrayRegion(out, 0, 6, values);
+    env->SetDoubleArrayRegion(out, 0, 11, values);
     return out;
 }
 

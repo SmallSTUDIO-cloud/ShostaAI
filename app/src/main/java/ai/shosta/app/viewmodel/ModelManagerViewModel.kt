@@ -381,6 +381,10 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         val snap = LlamaEngine.memorySnapshot() ?: return "engine not initialized"
         return buildString {
             appendLine("Process RSS: ${humanBytes(snap.rssKb * 1024)}")
+            if (snap.rssAnonKb > 0 || snap.rssFileKb > 0) {
+                appendLine("  - anonymous (heap): ${humanBytes(snap.rssAnonKb * 1024)}")
+                appendLine("  - file-backed (model mmap, evictable): ${humanBytes(snap.rssFileKb * 1024)}")
+            }
             appendLine("Peak RSS (VmHWM): ${humanBytes(snap.peakKb * 1024)}")
             appendLine("Virtual size: ${humanBytes(snap.vmSizeKb * 1024)}")
             if (snap.modelFileBytes > 0) {
@@ -394,7 +398,13 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         if (st.tokens <= 0) return "no generation yet"
         return buildString {
             appendLine("Last turn: ${st.tokens} tokens in ${String.format("%.2f", st.seconds)} s")
-            appendLine("Speed: ${String.format("%.2f", st.tokensPerSecond)} tok/s")
+            appendLine("Generation: ${String.format("%.2f", st.tokensPerSecond)} tok/s")
+            if (st.newTokens > 0) {
+                appendLine("Prompt processing: ${st.newTokens} new tokens in ${st.prefillMs} ms" +
+                    (if (st.prefillTokensPerSecond > 0) " (${String.format("%.1f", st.prefillTokensPerSecond)} tok/s)" else ""))
+                appendLine("Reused from context: ${st.reusedTokens} tokens" +
+                    if (st.fullReprefill) " (full re-prefill this turn)" else "")
+            }
             appendLine("First token: ${if (st.firstTokenMs >= 0) "${st.firstTokenMs} ms" else "n/a"}")
             append("Context used: ${st.kvPositions} tokens")
         }

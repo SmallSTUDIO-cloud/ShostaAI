@@ -136,6 +136,7 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     if (model_fd < 0) return fail("invalid model file descriptor");
 
     params_ = params;
+    if (params_.n_threads_batch <= 0) params_.n_threads_batch = params_.n_threads;
     progress_ = progress;
     abort_flag_.store(false);
     kv_dirty_ = false;
@@ -215,7 +216,7 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     cp.n_batch   = (uint32_t)params_.n_batch;
     cp.n_ubatch  = (uint32_t)std::min(params_.n_batch, 512);
     cp.n_threads = params_.n_threads;
-    cp.n_threads_batch = params_.n_threads;
+    cp.n_threads_batch = params_.n_threads_batch > 0 ? params_.n_threads_batch : params_.n_threads;
     cp.abort_callback = &Engine::abort_thunk;
     cp.abort_callback_data = this;
 
@@ -235,10 +236,52 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     }
 
     load_seconds_ = (now_us() - t0) / 1e6;
-    SHOSTA_LOGI("model loaded in %.2fs (mode: %s, n_ctx=%d, threads=%d)",
-                load_seconds_, load_mode_used_.c_str(), params_.n_ctx, params_.n_threads);
+    SHOSTA_LOGI("model loaded in %.2fs (mode: %s, n_ctx=%d, threads=%d/%d)",
+                load_seconds_, load_mode_used_.c_str(), params_.n_ctx,
+                params_.n_threads, cp.n_threads_batch);
+    log_memory_dump("after load");
+    log_gpu_capabilities();
     if (progress_) progress_(1.0f);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Performance-investigation-001 instrumentation.
+//
+// All of this is observation-only: it never changes inference behaviour,
+// thread counts chosen by the user, or the model. The log tag is "ShostaEngine"
+// so `adb logcat -s ShostaEngine` yields a machine-readable bench trail.
+// ---------------------------------------------------------------------------
+void Engine::log_memory_dump(const char *when) const {
+    // RssAnon/RssFile split (already parsed by memory_info()): the model is
+    // mmap'ed from shared storage, so most of RSS is expected to be
+    // file-backed (page cache, evictable) rather than anonymous heap. This
+    // distinguishes the two instead of assuming it.
+    const MemoryInfo mi = memory_info();
+    SHOSTA_LOGI("memdump[%s]: rss=%.1fMB anon=%.1fMB file=%.1fMB peak=%.1fMB vmsize=%.1fMB model=%.1fMB",
+                when ? when : "?",
+                mi.rss_kb / 1024.0, mi.rss_anon_kb / 1024.0, mi.rss_file_kb / 1024.0,
+                mi.peak_kb / 1024.0, mi.vm_size_kb / 1024.0,
+                mi.model_file_bytes / 1024.0 / 1024.0);
+}
+
+void Engine::log_gpu_capabilities() {
+    // READ-ONLY capability probe. We only access() tiny sysfs/vendor paths; no
+    // GPU context is created and no computation is dispatched. Purpose: give a
+    // future, explicitly-authorized GPU spike build a factual basis instead of
+    // assumptions. Shosta AI does NOT enable GPU acceleration.
+    SHOSTA_LOGI("%s", gpu_probe_line().c_str());
+}
+
+std::string Engine::gpu_probe_line() {
+    auto exists = [](const char *p) { return access(p, F_OK) == 0; };
+    std::string s = "GPU probe (read-only, no acceleration): ";
+    s += exists("/vendor/lib64/adb_vulkan.so") || exists("/vendor/lib/adb_vulkan.so")
+            ? "vulkan-hal=present " : "vulkan-hal=absent ";
+    s += exists("/vendor/lib64/egl/libGLES_adreno.so") || exists("/vendor/lib/egl/libGLES_adreno.so")
+            ? "adreno-gles=present " : "adreno-gles=absent ";
+    s += exists("/sys/class/kgsl/kgsl-3d0/gpubusy") ? "kgsl=present" : "kgsl=absent";
+    return s;
 }
 
 TurnResult Engine::start_turn(const std::vector<Message> &history, std::string *err) {
@@ -301,6 +344,7 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     // Incremental multi-turn: reuse everything already present in the
     // KV/recurrent state and decode only the new token suffix.
     size_t k = common_prefix_len(state_tokens_, toks);
+    bool full_reprefill = false;
     if (k != state_tokens_.size() && !state_tokens_.empty()) {
         // The rendered history diverges from the state (e.g. assistant text
         // re-tokenized across piece boundaries). Correct but slower: re-prefill.
@@ -309,9 +353,13 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
         state_tokens_.clear();
         n_pos_ = 0;
         k = 0;
+        full_reprefill = true;
     }
 
     const int64_t to_prefill = (int64_t)(toks.size() - k);
+    SHOSTA_LOGI("turn start: history=%zu rendered_tokens=%d new_tokens=%lld reuse=%zu kv_pos=%lld ctx=%d",
+                history.size(), (int)toks.size(), (long long)to_prefill, k,
+                (long long)n_pos_, params_.n_ctx);
     if (n_pos_ + to_prefill + 8 > (int64_t)params_.n_ctx) {
         if (!allow_trim) {
             return fail("message is too long for the " + std::to_string(params_.n_ctx)
@@ -368,9 +416,14 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     stats_ = GenerationStats{};
     stats_.prompt_tokens = (int64_t)toks.size();
     stats_.kv_positions = n_pos_;
+    stats_.new_tokens = to_prefill;
+    stats_.reused_tokens = (int64_t)k;
+    stats_.full_reprefill = full_reprefill;
     t_turn_start_us_ = now_us();
     t_prefill_end_us_ = 0;
     t_first_token_us_ = 0;
+    t_prefill_start_us_ = 0;
+    prefill_accum_us_ = 0;
     return TurnResult::OK;
 }
 
@@ -403,8 +456,11 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
         stats_.tokens_per_second =
             stats_.seconds > 0.0 ? stats_.tokens_generated / stats_.seconds : 0.0;
         stats_.kv_positions = n_pos_;
-        SHOSTA_LOGI("turn finished: %d tokens in %.2fs (%.2f tok/s)",
-                    stats_.tokens_generated, stats_.seconds, stats_.tokens_per_second);
+        SHOSTA_LOGI("turn finished: %d tokens in %.2fs (%.2f tok/s) | prompt: new=%lld reuse=%lld prefill=%lldms (%.1f tok/s) rePrefill=%d",
+                    stats_.tokens_generated, stats_.seconds, stats_.tokens_per_second,
+                    (long long)stats_.new_tokens, (long long)stats_.reused_tokens,
+                    (long long)stats_.prefill_ms, stats_.prefill_tps,
+                    stats_.full_reprefill ? 1 : 0);
         return "";
     };
 
@@ -475,7 +531,10 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
         }
         llama_batch_ext_set_output_logits(batch_, chunk - 1, true);
 
+        if (t_prefill_start_us_ == 0) t_prefill_start_us_ = now_us();
+        const int64_t t_chunk_us = now_us();
         int32_t rc = llama_process(ctx_, LLAMA_PROCESS_TYPE_DECODE, batch_);
+        prefill_accum_us_ += now_us() - t_chunk_us;
         if (rc == 2) {
             kv_dirty_ = true;
             return finish(true, true); // aborted during prefill
@@ -497,6 +556,12 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
             return ""; // more prefill queued; caller will call us again
         }
         t_prefill_end_us_ = now_us();
+        stats_.prefill_ms = prefill_accum_us_ / 1000;
+        stats_.prefill_tps = prefill_accum_us_ > 0
+            ? (double)stats_.new_tokens * 1e6 / (double)prefill_accum_us_ : 0.0;
+        SHOSTA_LOGI("prefill done: new=%lld tokens in %lld ms (%.1f tok/s) reuse=%lld kv_pos=%lld",
+                    (long long)stats_.new_tokens, (long long)stats_.prefill_ms,
+                    stats_.prefill_tps, (long long)stats_.reused_tokens, (long long)n_pos_);
     }
 
     // 3) Sample exactly one token.
@@ -528,6 +593,17 @@ std::string Engine::generate_next(bool *done, bool *aborted, std::string *err) {
 
 void Engine::request_abort() {
     abort_flag_.store(true, std::memory_order_relaxed);
+}
+
+bool Engine::set_threads(int n_threads, int n_threads_batch) {
+    if (!ctx_) return false;
+    auto clamp = [](int v) { return v < 1 ? 1 : (v > 8 ? 8 : v); };
+    params_.n_threads = clamp(n_threads);
+    params_.n_threads_batch = n_threads_batch > 0 ? clamp(n_threads_batch) : params_.n_threads;
+    llama_set_n_threads(ctx_, params_.n_threads, params_.n_threads_batch);
+    SHOSTA_LOGI("threads set to %d (decode) / %d (prefill) - effective on the next compute",
+                params_.n_threads, params_.n_threads_batch);
+    return true;
 }
 
 void Engine::clear_context() {
@@ -570,6 +646,8 @@ void Engine::unload() {
 
 MemoryInfo Engine::memory_info() const {
     MemoryInfo mi;
+    long page_kb = (long)sysconf(_SC_PAGESIZE) / 1024;
+    if (page_kb <= 0) page_kb = 4;
     FILE *f = fopen("/proc/self/status", "r");
     if (f) {
         char line[256];
@@ -577,6 +655,9 @@ MemoryInfo Engine::memory_info() const {
             if (strncmp(line, "VmRSS:", 6) == 0)       mi.rss_kb     = atoll(line + 6);
             else if (strncmp(line, "VmHWM:", 5) == 0)  mi.peak_kb    = atoll(line + 5);
             else if (strncmp(line, "VmSize:", 7) == 0) mi.vm_size_kb = atoll(line + 7);
+            else if (strncmp(line, "RssAnon:", 8) == 0)      mi.rss_anon_kb = atoll(line + 8);
+            else if (strncmp(line, "RssFile:", 8) == 0)      mi.rss_file_kb = atoll(line + 8);
+            else if (strncmp(line, "RssShmem:", 9) == 0)     mi.shared_clean_kb = atoll(line + 9);
         }
         fclose(f);
     }
@@ -584,6 +665,7 @@ MemoryInfo Engine::memory_info() const {
         struct stat st;
         if (fstat(model_fd_, &st) == 0) mi.model_file_bytes = st.st_size;
     }
+    (void)page_kb;
     return mi;
 }
 
@@ -612,6 +694,10 @@ std::string Engine::system_info() const {
     if (load_seconds_ > 0) {
         s += "\nLast model load time: " + std::to_string(load_seconds_) + " s";
     }
+    if (ctx_) {
+        s += "\nThreads (decode/prefill): " + std::to_string(params_.n_threads)
+           + " / " + std::to_string(params_.n_threads_batch > 0 ? params_.n_threads_batch : params_.n_threads);
+    }
     // Best effort: CPU feature line from /proc/cpuinfo (Android).
     FILE *f = fopen("/proc/cpuinfo", "r");
     if (f) {
@@ -625,6 +711,8 @@ std::string Engine::system_info() const {
         }
         fclose(f);
     }
+    // GPU capability probe (read-only; no acceleration is enabled).
+    s += "\n" + gpu_probe_line();
     return s;
 }
 

@@ -44,6 +44,7 @@ struct Message {
 struct EngineParams {
     int   n_ctx          = 1024;   // conservative default for ARMv7 devices
     int   n_threads      = 4;
+    int   n_threads_batch = 0;     // prefill threads; 0 = follow n_threads
     int   n_batch        = 256;    // prefill chunk size (bounded transient RAM)
     int   max_new_tokens = 512;    // hard cap per assistant turn
     float temp           = 0.7f;
@@ -57,6 +58,10 @@ struct MemoryInfo {
     int64_t peak_kb      = 0;  // VmHWM: peak resident set size
     int64_t vm_size_kb   = 0;  // total virtual size (includes the mmap)
     int64_t model_file_bytes = 0;
+    // /proc/self/statm breakdown (pages -> bytes done by caller):
+    int64_t rss_anon_kb  = 0;  // anonymous (heap/stack) resident - the "real" RAM cost
+    int64_t rss_file_kb  = 0;  // file-backed resident (dominated by the model mmap)
+    int64_t shared_clean_kb = 0;
 };
 
 struct GenerationStats {
@@ -66,6 +71,12 @@ struct GenerationStats {
     int64_t first_token_ms  = -1;    // from turn start to first sampled token
     int64_t prompt_tokens   = 0;     // tokens in KV state for this turn
     int64_t kv_positions    = 0;     // current sequence position
+    // --- performance-investigation-001 additions (prompt vs generation) ---
+    int64_t new_tokens      = 0;     // tokens actually prefilled this turn (rendered - reused)
+    int64_t reused_tokens   = 0;     // prefix tokens reused from the existing KV/recurrent state
+    int64_t prefill_ms      = 0;     // wall time spent prefilling new_tokens this turn
+    double  prefill_tps     = 0.0;   // prompt-processing throughput (new_tokens / prefill_ms)
+    bool    full_reprefill  = false; // true when the state diverged and everything was re-prefilled
 };
 
 // Result codes for start_turn().
@@ -106,6 +117,16 @@ public:
 
     // Thread-safe: may be called from the UI thread while generate_next runs.
     void request_abort();
+
+    // Changes the thread counts used by the NEXT graph compute without
+    // reloading the model (llama_set_n_threads is applied on every
+    // graph_compute in this llama.cpp revision). n_threads drives decode,
+    // n_threads_batch drives prompt prefill. Clamped to [1, 8]; ignored
+    // (returns false) when no context is loaded.
+    bool set_threads(int n_threads, int n_threads_batch);
+
+    int active_threads() const { return params_.n_threads; }
+    int active_threads_batch() const { return params_.n_threads_batch; }
 
     // Frees KV + recurrent state; next start_turn() re-prefills from scratch.
     void clear_context();
@@ -157,11 +178,18 @@ private:
     int64_t t_turn_start_us_  = 0;
     int64_t t_prefill_end_us_ = 0;
     int64_t t_first_token_us_ = 0;
+    int64_t t_prefill_start_us_ = 0;   // when the first new prefill chunk was processed
+    int64_t prefill_accum_us_  = 0;    // summed wall time of prefill chunks this turn
     double  load_seconds_     = 0.0;
     std::string load_mode_used_;
 
     // progress listener (called on the loading thread)
     std::function<void(float)> progress_;
+
+    // Performance-investigation-001 logging helpers (observation only).
+    void log_memory_dump(const char *when) const;
+    void log_gpu_capabilities();
+    static std::string gpu_probe_line();
 
     static bool abort_thunk(void *data);
     static bool progress_thunk(float progress, void *user_data);

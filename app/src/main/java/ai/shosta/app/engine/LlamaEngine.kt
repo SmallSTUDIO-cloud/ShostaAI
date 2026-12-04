@@ -41,6 +41,11 @@ data class MemorySnapshot(
     val peakKb: Long,
     val vmSizeKb: Long,
     val modelFileBytes: Long,
+    /** Anonymous (heap/stack) resident memory - the "real" RAM cost. */
+    val rssAnonKb: Long = 0,
+    /** File-backed resident memory (dominated by the model mmap; evictable). */
+    val rssFileKb: Long = 0,
+    val rssShmemKb: Long = 0,
 )
 
 /** Measured generation statistics for the most recent turn. */
@@ -51,6 +56,16 @@ data class GenStats(
     val firstTokenMs: Long,
     val promptTokens: Long,
     val kvPositions: Long,
+    /** Tokens actually prefilled this turn (rendered prompt minus reused prefix). */
+    val newTokens: Long = 0,
+    /** Prefix tokens reused from the existing KV/recurrent state. */
+    val reusedTokens: Long = 0,
+    /** Wall time spent prefilling [newTokens] this turn. */
+    val prefillMs: Long = 0,
+    /** Prompt-processing throughput (newTokens / prefillMs). */
+    val prefillTokensPerSecond: Double = 0.0,
+    /** True when the state diverged from the rendered history and everything was re-prefilled. */
+    val fullReprefill: Boolean = false,
 )
 
 /**
@@ -145,6 +160,19 @@ object LlamaEngine {
         if (h != 0L) nativeAbort(h)
     }
 
+    /**
+     * Changes the decode/prefill thread counts without reloading the model.
+     * Effective from the next graph compute. Used by the performance probe
+     * (scripts/perf/inference-probe.sh) to sweep thread counts live.
+     */
+    suspend fun setThreads(nThreads: Int, nThreadsBatch: Int = nThreads): Boolean =
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val h = handle
+                h != 0L && nativeSetThreads(h, nThreads, nThreadsBatch)
+            }
+        }
+
     suspend fun clearContext() = mutex.withLock {
         withContext(Dispatchers.IO) {
             if (handle != 0L) nativeClearContext(handle)
@@ -174,6 +202,9 @@ object LlamaEngine {
             peakKb = map["peak_kb"] ?: 0L,
             vmSizeKb = map["vm_size_kb"] ?: 0L,
             modelFileBytes = map["model_file_bytes"] ?: 0L,
+            rssAnonKb = map["rss_anon_kb"] ?: 0L,
+            rssFileKb = map["rss_file_kb"] ?: 0L,
+            rssShmemKb = map["rss_shmem_kb"] ?: 0L,
         )
     }
 
@@ -191,6 +222,11 @@ object LlamaEngine {
             firstTokenMs = v[3].toLong(),
             promptTokens = v[4].toLong(),
             kvPositions = v[5].toLong(),
+            newTokens = if (v.size > 6) v[6].toLong() else 0,
+            reusedTokens = if (v.size > 7) v[7].toLong() else 0,
+            prefillMs = if (v.size > 8) v[8].toLong() else 0,
+            prefillTokensPerSecond = if (v.size > 9) v[9] else 0.0,
+            fullReprefill = v.size > 10 && v[10] >= 0.5,
         )
     }
 
@@ -215,6 +251,7 @@ object LlamaEngine {
     private external fun nativeStartTurn(handle: Long, roles: Array<String>, contents: Array<String>): Int
     private external fun nativeGenerateNext(handle: Long, doneOut: BooleanArray, abortedOut: BooleanArray): String?
     private external fun nativeAbort(handle: Long)
+    private external fun nativeSetThreads(handle: Long, nThreads: Int, nThreadsBatch: Int): Boolean
     private external fun nativeClearContext(handle: Long)
     private external fun nativeUnload(handle: Long)
     private external fun nativeMemoryInfo(handle: Long): String
