@@ -368,14 +368,29 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     size_t k = common_prefix_len(state_tokens_, toks);
     bool full_reprefill = false;
     if (k != state_tokens_.size() && !state_tokens_.empty()) {
-        // The rendered history diverges from the state (e.g. assistant text
-        // re-tokenized across piece boundaries). Correct but slower: re-prefill.
-        SHOSTA_LOGI("KV state diverges from rendered history - full re-prefill (%d tokens)", (int)toks.size());
-        llama_memory_clear(mem_, true);
-        state_tokens_.clear();
-        n_pos_ = 0;
-        k = 0;
-        full_reprefill = true;
+        // The rendered history diverges from the state (typically because
+        // assistant text re-tokenized across piece boundaries, so only a
+        // token or two at the seam differs). Keep the common prefix [0, k)
+        // in the KV/recurrent state and re-decode only the divergent suffix,
+        // instead of discarding the whole prompt. Removes [k, inf), the
+        // direction every llama_memory implementation supports (recurrent
+        // memories cannot remove arbitrary interior ranges). If the memory
+        // refuses the partial trim, fall back to a full re-prefill.
+        SHOSTA_LOGI("KV state diverges from rendered history at token %zu/%zu - trimming suffix and re-prefilling only the delta",
+                    k, toks.size());
+        if (llama_memory_seq_rm(mem_, /*seq_id=*/0, (llama_pos)k, /*p1=*/-1)) {
+            // state_tokens_[k..] and their positions are gone; keep the prefix.
+            state_tokens_.resize(k);
+            n_pos_ = (int64_t)k;
+            full_reprefill = (k == 0);
+        } else {
+            SHOSTA_LOGW("partial KV trim unsupported - full re-prefill (%d tokens)", (int)toks.size());
+            llama_memory_clear(mem_, true);
+            state_tokens_.clear();
+            n_pos_ = 0;
+            k = 0;
+            full_reprefill = true;
+        }
     }
 
     const int64_t to_prefill = (int64_t)(toks.size() - k);
@@ -498,13 +513,21 @@ std::u16string Engine::step_once(bool *done, bool *aborted, std::string *err) {
         kv_dirty_ = true;
         return finish(true, true);
     }
-    if (stats_.tokens_generated >= params_.max_new_tokens) {
-        // Output cap reached; end the turn gracefully.
+    // Output cap reached (debug/testing only - the default is unlimited);
+    // end the turn gracefully. EOS, abort and context exhaustion are the
+    // normal stopping conditions.
+    if (params_.max_new_tokens > 0 && stats_.tokens_generated >= params_.max_new_tokens) {
         return finish(true, false);
     }
 
     // 1) Decode the token sampled during the previous call (if any).
     if (just_sampled_) {
+        if (n_pos_ >= (int64_t)params_.n_ctx) {
+            // No KV slot left for this decode. End the turn gracefully; the
+            // visible text is kept (it was already returned to the caller).
+            SHOSTA_LOGW("context budget reached during generation (%d tokens) - ending turn gracefully", (int)n_pos_);
+            return finish(true, false);
+        }
         llama_batch_ext_clear(batch_);
         int32_t idx = llama_batch_ext_add_token(batch_, 0, just_sampled_tok_);
         if (idx < 0) return fatal("failed to queue sampled token for decode");

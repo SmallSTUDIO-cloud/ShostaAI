@@ -49,7 +49,9 @@ struct EngineParams {
     int   n_threads      = 4;
     int   n_threads_batch = 0;     // prefill threads; 0 = follow n_threads
     int   n_batch        = 256;    // prefill chunk size (bounded transient RAM)
-    int   max_new_tokens = 512;    // hard cap per assistant turn
+    int   max_new_tokens = 0;      // <= 0 = unlimited: stop only on EOS, abort or
+                                   // context exhaustion. A positive value is a
+                                   // debug/testing ceiling, never a shipping default.
     float temp           = 0.7f;
     int   top_k          = 20;
     float top_p          = 0.9f;

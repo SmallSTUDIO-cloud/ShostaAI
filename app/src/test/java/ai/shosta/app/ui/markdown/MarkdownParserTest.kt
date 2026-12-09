@@ -305,6 +305,49 @@ class MarkdownParserTest {
     }
 
     @Test
+    fun streamingLongGenerationEquivalence() {
+        // Simulates a >512-token long-form answer (e.g. a large code file with
+        // prose): a ~7 KB markdown document fed in small token-sized chunks
+        // must stream to exactly the same block list as a one-shot parse, and
+        // no text may be lost along the way.
+        val full = buildString {
+            append("# Long report\n\n")
+            for (section in 1..12) {
+                append("## Section $section\n\n")
+                append("Paragraph $section: ")
+                append("lorem ipsum dolor sit amet, **consectetur adipiscing** elit, ")
+                append("`sed do eiusmod tempor` incididunt ut labore et dolore magna aliqua. ")
+                append("Unicode: বাংলা আরবি emoji 🎉 math ∑∫√ end of sentence $section.\n\n")
+                append("- bullet ${section}a\n- bullet ${section}b with `inline code`\n\n")
+            }
+            append("```kotlin\n")
+            for (i in 1..80) append("fun function$i() = (1..${i + 1}).sum() // line $i\n")
+            append("```\n\n")
+            append("Final paragraph with [a link](https://example.com) and a trailing sentence.\n")
+        }
+        assertTrue("document too small to prove long-generation equivalence: ${full.length}", full.length > 6000)
+
+        val streamer = StreamingMarkdown()
+        val acc = StringBuilder()
+        var last: List<Block> = emptyList()
+        var offset = 0
+        // Token-ish chunks: 7 chars at a time (comparable to average token length).
+        while (offset < full.length) {
+            val end = minOf(offset + 7, full.length)
+            acc.append(full.substring(offset, end))
+            last = streamer.update(acc.toString())
+            offset = end
+        }
+        assertEquals("streaming diverged from one-shot parse", MarkdownParser.parse(full), last)
+        // And nothing was lost: the code block and the final paragraph both
+        // streamed to completion.
+        val code = last.filterIsInstance<Block.Code>().single()
+        assertTrue(code.code.contains("fun function80()"))
+        val tail = (last.last() as Block.Paragraph).children
+        assertTrue(flatten(tail).contains("Final paragraph"))
+    }
+
+    @Test
     fun streamingMidBlockTailReparse() {
         // A paragraph arriving across updates must accumulate, not duplicate.
         val streamer = StreamingMarkdown()

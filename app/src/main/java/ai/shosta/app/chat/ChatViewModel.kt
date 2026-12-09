@@ -157,11 +157,31 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 )
             } catch (e: ShostaEngineException) {
                 val message = e.message ?: "generation failed"
-                updateLast { it.copy(text = message, streaming = false, role = Role.ERROR) }
+                // Never discard generated text: keep the bubble (assistant
+                // role, Markdown rendering intact) and surface the failure
+                // as a separate note instead of replacing the message.
+                val kept = builder.toString()
+                updateLast { msg ->
+                    if (kept.isNotEmpty()) msg.copy(text = kept, streaming = false)
+                    else msg.copy(text = message, streaming = false, role = Role.ERROR)
+                }
+                if (kept.isNotEmpty()) {
+                    append(ChatMessage(idSeq.incrementAndGet(), Role.ERROR,
+                        "Generation failed partway: $message"))
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                updateLast { it.copy(text = e.message ?: "unexpected error", streaming = false, role = Role.ERROR) }
+                val message = e.message ?: "unexpected error"
+                val kept = builder.toString()
+                updateLast { msg ->
+                    if (kept.isNotEmpty()) msg.copy(text = kept, streaming = false)
+                    else msg.copy(text = message, streaming = false, role = Role.ERROR)
+                }
+                if (kept.isNotEmpty()) {
+                    append(ChatMessage(idSeq.incrementAndGet(), Role.ERROR,
+                        "Generation failed partway: $message"))
+                }
             } finally {
                 _generating.value = false
                 generationJob = null

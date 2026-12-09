@@ -182,6 +182,8 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeLoadModel(JNIEnv *env, jobject,
     p.top_k           = topK;
     p.top_p           = topP;
     p.enable_thinking = (thinking == JNI_TRUE);
+    // maxNewTokens <= 0 -> unlimited (native side honors the same contract);
+    // the engine then stops only on EOS / user abort / context exhaustion.
     p.max_new_tokens  = maxNewTokens;
 
     ListenerData ld;

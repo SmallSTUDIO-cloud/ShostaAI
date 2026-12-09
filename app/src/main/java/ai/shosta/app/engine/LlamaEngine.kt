@@ -17,12 +17,19 @@ fun interface LoadProgressListener {
     fun onProgress(value: Float)
 }
 
-/** Inference parameters. Defaults are conservative for low-RAM ARMv7 devices. */
+/**
+ * Inference parameters. Defaults are conservative for low-RAM ARMv7 devices.
+ *
+ * [maxNewTokens] <= 0 (the default) means UNLIMITED generation: the turn ends
+ * only when the model emits EOS, the user stops it, the context window is
+ * exhausted, or an actual error occurs. Positive values are a debug/testing
+ * ceiling and are never applied by default.
+ */
 data class EngineParams(
     val nCtx: Int = 1024,
     val nThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
     val nBatch: Int = 256,
-    val maxNewTokens: Int = 512,
+    val maxNewTokens: Int = 0,
     val temp: Float = 0.7f,
     val topK: Int = 20,
     val topP: Float = 0.9f,
