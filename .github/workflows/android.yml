@@ -210,13 +210,16 @@ jobs:
         if: always()
         run: |
           if [ ! -f build.log ]; then echo "no build.log"; exit 0; fi
-          grep -E "CMake Error|CMake Warning|error:|FAILED:|What went wrong|not supported|Unsupported|Unsupported ABI|Could not|license" build.log \
+          grep -E "CMake Error|CMake Warning|error:|FAILED:|What went wrong|not supported|Unsupported|Unsupported ABI|Could not|license|Execution failed for task|Gradle build daemon|OutOfMemoryError|Out of memory|killed" build.log \
             | head -60 | while IFS= read -r line; do
               echo "::error title=gradle-native::${line}"
             done
           grep -n -B2 -A8 "FAILURE: Build failed" build.log | head -40 | while IFS= read -r line; do
             echo "::warning title=gradle::${line}"
           done
+          echo "::group::build.log tail"
+          tail -40 build.log
+          echo "::endgroup::
 
       - name: Verify packaged ABIs + ELF machine types in the release APK
         run: |

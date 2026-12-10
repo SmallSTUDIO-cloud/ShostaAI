@@ -53,7 +53,24 @@ jobs:
         run: bash scripts/apply-patches.sh
 
       - name: Assemble release APK
-        run: ./gradlew --no-daemon --stacktrace assembleRelease
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon --stacktrace assembleRelease 2>&1 | tee build.log
+
+      - name: Surface build errors as annotations
+        if: always()
+        run: |
+          if [ ! -f build.log ]; then echo "no build.log"; exit 0; fi
+          grep -E "CMake Error|CMake Warning|error:|FAILED:|What went wrong|Could not|Execution failed for task|Gradle build daemon|OutOfMemoryError|Out of memory|not supported" build.log \
+            | head -60 | while IFS= read -r line; do
+              echo "::error title=gradle-native::${line}"
+            done
+          grep -n -A12 "^FAILURE:" build.log | head -60 | while IFS= read -r line; do
+            echo "::warning title=gradle::${line}"
+          done
+          echo "::group::build.log tail"
+          tail -40 build.log
+          echo "::endgroup::"
 
       - name: Verify both ABIs are packaged (ELF machine types)
         run: python3 scripts/verify-apk-ab.py "$(ls app/build/outputs/apk/release/*.apk | head -1)"
