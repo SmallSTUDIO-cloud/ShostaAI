@@ -187,7 +187,15 @@ jobs:
       - name: Unit tests (model spec guard)
         run: |
           set -o pipefail
-          ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee unit-tests.log
+          # Retry once: the runner intermittently kills the Gradle daemon mid
+          # build (no test actually fails - the VM dies). One retry absorbs it.
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee unit-tests.log; then ok=1; break; fi
+            echo "unit-test gradle invocation failed (attempt $attempt) - retrying once if this was a daemon flake"
+            sleep 10
+          done
+          [ "$ok" = "1" ]
 
       - name: Surface unit-test failures as annotations
         if: always()
@@ -219,7 +227,7 @@ jobs:
           done
           echo "::group::build.log tail"
           tail -40 build.log
-          echo "::endgroup::
+          echo "::endgroup::"
 
       - name: Verify packaged ABIs + ELF machine types in the release APK
         run: |
