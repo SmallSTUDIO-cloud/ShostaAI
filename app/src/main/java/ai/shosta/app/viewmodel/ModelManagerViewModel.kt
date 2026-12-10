@@ -13,6 +13,9 @@ import ai.shosta.app.engine.EngineParams
 import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.storage.ModelRepository
 import ai.shosta.app.storage.RegisteredModel
+import ai.shosta.app.diagnostics.DeviceCapabilities
+import ai.shosta.app.util.BatteryProbe
+import ai.shosta.app.util.CpuProbe
 import ai.shosta.app.util.NetworkProbe
 import ai.shosta.app.util.ThermalProbe
 import androidx.lifecycle.AndroidViewModel
@@ -233,9 +236,11 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(phase = ModelPhase.Loading, loadProgress = 0f) }
         try {
             val s = currentSettings()
+            val profile = deviceProfile()
             val params = EngineParams(
                 nCtx = s.nCtx,
                 nThreads = s.nThreads,
+                nBatch = profile.recommendedNBatch,
                 enableThinking = s.enableThinking,
             )
             var pfd: ParcelFileDescriptor? = null
@@ -345,7 +350,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------
 
     fun currentSettings(): SettingsSnapshot = SettingsSnapshot(
-        nCtx = settingsPrefs.getInt("n_ctx", 1024),
+        nCtx = settingsPrefs.getInt("n_ctx", deviceProfile().recommendedNCtx),
         nThreads = settingsPrefs.getInt("n_threads", defaultThreads()),
         enableThinking = settingsPrefs.getBoolean("enable_thinking", false),
     )
@@ -366,8 +371,20 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     /** Tree URI string for display ("stored in your chosen folder"). */
     fun savedTreeUriString(): String? = repo.savedTreeUri()?.toString()
 
-    private fun defaultThreads(): Int =
-        Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+    private val deviceProfileLazy by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DeviceCapabilities.detect(getApplication())
+    }
+
+    private fun deviceProfile() = deviceProfileLazy
+
+    private fun defaultThreads(): Int = deviceProfile().recommendedThreads
+
+    /** One-line detected-hardware summary for the settings screen. */
+    fun deviceCapabilityText(): String =
+        deviceProfile().summaryLine() +
+            "\nRecommended: context ${deviceProfile().recommendedNCtx} · " +
+            "${deviceProfile().recommendedThreads} threads · prefill batch ${deviceProfile().recommendedNBatch}" +
+            "\n(applied automatically until you override them in Settings)"
 
     // ------------------------------------------------------------------
     // Info for the settings screen (honest measurements, best effort)
@@ -417,6 +434,17 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         return if (c != null) String.format("%.1f °C (best effort, device thermal zone)", c)
         else "unavailable on this device (thermal zones not readable)"
     }
+
+    fun batteryText(): String {
+        val s = BatteryProbe.snapshot(getApplication()) ?: return "unavailable"
+        val current = BatteryProbe.currentNowMicros(getApplication())
+        return if (current != null) "$s · ${String.format("%.1f", current / 1000.0)} mA" else s
+    }
+
+    fun cpuText(): String =
+        listOfNotNull(CpuProbe.busySinceBoot(), CpuProbe.frequencies())
+            .joinToString(" · ")
+            .ifEmpty { "unavailable on this device (SELinux restrictions)" }
 
     fun loadTimeText(): String {
         val s = LlamaEngine.loadSeconds()

@@ -333,13 +333,13 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeSystemInfo(JNIEnv *env, jobject) {
 
 JNIEXPORT jdoubleArray JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeStats(JNIEnv *env, jobject, jlong handle) {
-    // 11 doubles: [0] tokens [1] seconds [2] tok/s [3] first_token_ms
+    // 12 doubles: [0] tokens [1] seconds [2] tok/s [3] first_token_ms
     //             [4] prompt_tokens [5] kv_positions
     //             [6] new_tokens [7] reused_tokens [8] prefill_ms
-    //             [9] prefill_tps [10] full_reprefill(0/1)
-    jdoubleArray out = env->NewDoubleArray(11);
+    //             [9] prefill_tps [10] full_reprefill(0/1) [11] context_exhausted(0/1)
+    jdoubleArray out = env->NewDoubleArray(12);
     if (!out) return nullptr;
-    jdouble values[11] = {0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0};
+    jdouble values[12] = {0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0};
     if (eng(handle)) {
         const shosta::GenerationStats s = eng(handle)->stats();
         values[0]  = s.tokens_generated;
@@ -353,8 +353,9 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeStats(JNIEnv *env, jobject, jlong ha
         values[8]  = (double)s.prefill_ms;
         values[9]  = (double)s.prefill_tps;
         values[10] = s.full_reprefill ? 1.0 : 0.0;
+        values[11] = s.context_exhausted ? 1.0 : 0.0;
     }
-    env->SetDoubleArrayRegion(out, 0, 11, values);
+    env->SetDoubleArrayRegion(out, 0, 12, values);
     return out;
 }
 

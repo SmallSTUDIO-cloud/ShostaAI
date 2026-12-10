@@ -90,10 +90,11 @@ session): reused_tokens should jump from 0 to ~(prompt − a few tokens), and
 
 ## 3. What was deliberately NOT changed, and why
 
-* **`n_ctx` default stays 1024** (user-settable to 4096 in Settings). The
-  KV cache grows linearly (~56 KB/token for this model class): 2048/4096
-  cost ~59/118 MB extra RSS on a 4 GB device. Acceptance item 8 (no memory
-  regression) outweighs defaults; users wanting longer code can raise it.
+* **`n_ctx`**: default raised to **2048** in Master Optimization 002 (per-device
+  adaptive: 1024 on 32-bit/low-RAM, 2048 on mid-range e.g. 4 GB, 4096 on
+  6.5 GB+ 8-core 64-bit). The KV cache grows linearly (~56 KB/token for this
+  model class): 2048/4096 cost ~59/118 MB extra RSS vs 1024 on a 4 GB device;
+  4096 remains an explicit opt-in in Settings.
 * **`n_batch` 256 / `n_ubatch` min(n_batch, 512)** stay: bounded transient
   RAM during prefill.
 * **Per-token decode cost** (the dominant term in 1.66 tok/s) is a

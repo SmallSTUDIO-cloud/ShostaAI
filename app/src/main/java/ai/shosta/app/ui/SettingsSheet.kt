@@ -68,9 +68,13 @@ fun SettingsSheet(
                 appendLine()
                 appendLine("Model load time: ${vm.loadTimeText()}")
                 appendLine("Temperature: ${vm.temperatureText()}")
+                appendLine("Battery: ${vm.batteryText()}")
+                appendLine("CPU: ${vm.cpuText()}")
             } else {
                 appendLine("No model resident in memory.")
             }
+            appendLine()
+            append(vm.deviceCapabilityText())
         }.trim()
     }
 
@@ -100,12 +104,13 @@ fun SettingsSheet(
                 onValueChange = { ctxDrag = it },
                 onValueChangeFinished = { vm.setContextLength(ctxDrag.toInt()) },
                 valueRange = 512f..4096f,
-                steps = 13, // 256-token increments
+                steps = 14, // 256-token increments across 512..4096
             )
             Text(
-                "4 GB devices: 1024 keeps a healthy safety margin; 2048 works but the KV " +
-                    "cache grows with context. Watch the memory readout below - these are " +
-                    "measurements on your device, not promises.",
+                "Default is adaptive: 1024 on 32-bit/low-RAM devices, 2048 on mid-range " +
+                    "(e.g. 4 GB), 4096 on 6.5 GB+ 8-core 64-bit devices. The KV cache grows " +
+                    "~56 KB per token - watch the memory readout below. Measurements on your " +
+                    "device, not promises.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

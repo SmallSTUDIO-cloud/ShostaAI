@@ -45,7 +45,7 @@ struct Message {
 };
 
 struct EngineParams {
-    int   n_ctx          = 1024;   // conservative default for ARMv7 devices
+    int   n_ctx          = 2048;   // device-adaptive default (MID tier); see DeviceCapabilities
     int   n_threads      = 4;
     int   n_threads_batch = 0;     // prefill threads; 0 = follow n_threads
     int   n_batch        = 256;    // prefill chunk size (bounded transient RAM)
@@ -82,6 +82,7 @@ struct GenerationStats {
     int64_t prefill_ms      = 0;     // wall time spent prefilling new_tokens this turn
     double  prefill_tps     = 0.0;   // prompt-processing throughput (new_tokens / prefill_ms)
     bool    full_reprefill  = false; // true when the state diverged and everything was re-prefilled
+    bool    context_exhausted = false; // true when the turn ended because the context window filled up
 };
 
 // Result codes for start_turn().

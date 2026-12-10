@@ -526,6 +526,7 @@ std::u16string Engine::step_once(bool *done, bool *aborted, std::string *err) {
             // No KV slot left for this decode. End the turn gracefully; the
             // visible text is kept (it was already returned to the caller).
             SHOSTA_LOGW("context budget reached during generation (%d tokens) - ending turn gracefully", (int)n_pos_);
+            stats_.context_exhausted = true;
             return finish(true, false);
         }
         llama_batch_ext_clear(batch_);
@@ -561,12 +562,13 @@ std::u16string Engine::step_once(bool *done, bool *aborted, std::string *err) {
             // Context budget exhausted mid-turn; end gracefully rather than
             // feeding tokens the KV cache cannot hold.
             SHOSTA_LOGW("context budget reached during generation (%d tokens)", (int)n_pos_);
+            stats_.context_exhausted = true;
             return finish(true, false);
         }
         int32_t remaining = (int32_t)(pending_.size() - pending_off_);
         int32_t chunk = (int32_t)std::min<int64_t>(
             {(int64_t)remaining, (int64_t)params_.n_batch, room});
-        if (chunk <= 0) return finish(true, false);
+        if (chunk <= 0) { stats_.context_exhausted = true; return finish(true, false); }
 
         llama_batch_ext_clear(batch_);
         for (int32_t i = 0; i < chunk; i++) {
@@ -752,7 +754,7 @@ MemoryInfo Engine::memory_info() const {
         char line[256];
         while (fgets(line, sizeof(line), f)) {
             if (strncmp(line, "VmRSS:", 6) == 0)       mi.rss_kb     = atoll(line + 6);
-            else if (strncmp(line, "VmHWM:", 5) == 0)  mi.peak_kb    = atoll(line + 5);
+            else if (strncmp(line, "VmHWM:", 6) == 0)  mi.peak_kb    = atoll(line + 6);  // BUGFIX(002): was 5 -> atoll() saw ":" and returned 0 ("Peak RSS: 0 B")
             else if (strncmp(line, "VmSize:", 7) == 0) mi.vm_size_kb = atoll(line + 7);
             else if (strncmp(line, "RssAnon:", 8) == 0)      mi.rss_anon_kb = atoll(line + 8);
             else if (strncmp(line, "RssFile:", 8) == 0)      mi.rss_file_kb = atoll(line + 8);

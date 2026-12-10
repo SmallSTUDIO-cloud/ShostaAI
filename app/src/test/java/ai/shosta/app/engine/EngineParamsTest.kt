@@ -34,10 +34,10 @@ class EngineParamsTest {
 
     @Test
     fun defaultContextIsDeviceSafe() {
-        // 1024 tokens is the documented low-RAM ARMv7 default; the user can
-        // raise it to 4096 in Settings. Guard against accidental inflation
-        // (KV cache grows linearly with nCtx and the device has 4 GB RAM).
-        assertEquals(1024, EngineParams().nCtx)
+        // 2048 tokens is the adaptive MID-tier default (DeviceCapabilities:
+        // LOW=1024 / MID=2048 / HIGH=4096; user can set 512-4096 in Settings).
+        // Guard against uncontrolled inflation (KV cache grows ~56 KB/token).
+        assertEquals(2048, EngineParams().nCtx)
     }
 
     @Test

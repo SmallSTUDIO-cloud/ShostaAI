@@ -1,5 +1,6 @@
 package ai.shosta.app.ui.markdown
 
+import ai.shosta.app.ui.CopyIconButton
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
@@ -26,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -190,16 +192,43 @@ private fun CodeBlockView(block: Block.Code) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-            if (block.language.isNotEmpty()) {
-                Text(
-                    block.language,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+            // Header row: language tag + copy button. The copy lambda strips a
+            // trailing render-time cursor (appended only while streaming).
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (block.language.isNotEmpty()) {
+                    Text(
+                        block.language,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                CopyIconButton(
+                    copyText = { block.code.removeSuffix(CURSOR) },
+                    contentDescription = "Copy code block",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    showLabel = false,
                 )
-                Spacer(Modifier.height(4.dp))
+            }
+            Spacer(Modifier.height(4.dp))
+            val codeScheme = MaterialTheme.colorScheme
+            val highlighted = remember(block.code, block.language, codeScheme) {
+                highlightedCode(
+                    block.code,
+                    block.language,
+                    codeScheme.primary,
+                    codeScheme.tertiary,
+                    codeScheme.secondary,
+                    codeScheme.onSurfaceVariant,
+                )
             }
             Text(
-                block.code,
+                text = highlighted,
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodyMedium,
                 color = onSurface,
@@ -278,6 +307,42 @@ private fun Inline.toBold(): Inline = when (this) {
 }
 
 /**
+ * Build the highlighted code AnnotatedString from CodeHighlighter tokens.
+ * Code text itself is emitted verbatim (never re-wrapped or normalized),
+ * so copying preserves exactly what the model produced.
+ */
+private fun highlightedCode(
+    code: String,
+    language: String,
+    keyword: Color,
+    string: Color,
+    number: Color,
+    comment: Color,
+): AnnotatedString {
+    val tokens = CodeHighlighter.highlight(code, language)
+    if (tokens.isEmpty()) return AnnotatedString(code)
+    return buildAnnotatedString {
+        var cursor = 0
+        for (t in tokens) {
+            if (t.start < cursor) continue // defensive: never emit overlapping output
+            if (t.start > cursor) append(code.substring(cursor, t.start))
+            withStyle(
+                when (t.kind) {
+                    CodeHighlighter.Kind.KEYWORD -> SpanStyle(color = keyword, fontWeight = FontWeight.Bold)
+                    CodeHighlighter.Kind.STRING -> SpanStyle(color = string)
+                    CodeHighlighter.Kind.NUMBER -> SpanStyle(color = number)
+                    CodeHighlighter.Kind.COMMENT -> SpanStyle(color = comment, fontStyle = FontStyle.Italic)
+                }
+            ) {
+                append(code.substring(t.start, t.end))
+            }
+            cursor = t.end
+        }
+        if (cursor < code.length) append(code.substring(cursor))
+    }
+}
+
+/**
  * Renders a list of inline nodes as one text run.
  * Links are tappable (opens in the browser); everything else is inert text.
  * Uses BasicText/ClickableText because they accept AnnotatedString + TextStyle
@@ -341,7 +406,10 @@ private fun AnnotatedString.Builder.appendInlines(
 ) {
     for (inline in inlines) {
         when (inline) {
-            is Inline.Plain -> append(inline.text)
+            // Plain text runs through the LaTeX-lite → Unicode math renderer
+            // (x^2 -> x², \frac{a}{b} -> a⁄b, \pi -> π, ...). Code spans
+            // (Inline.Code) deliberately bypass it.
+            is Inline.Plain -> append(MathText.render(inline.text))
             is Inline.Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
                 append(inline.text)
             }

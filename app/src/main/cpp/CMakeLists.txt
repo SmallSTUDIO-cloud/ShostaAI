@@ -32,6 +32,19 @@ if(ANDROID)
 endif()
 
 # ---------------------------------------------------------------------------
+# ARMv7 NEON (Master Optimization 002, P1): for armeabi-v7a the NDK defaults
+# to -mfpu=vfpv3-d16, so __ARM_NEON is UNDEFINED and ggml's hand-written NEON
+# Q4_K/Q6_K dequantization + sgemm kernels (arch/arm/quants.c, llamafile)
+# compile to the scalar fallback - the single biggest known CPU-side gap for
+# the 32-bit build. Enable NEON explicitly. arm64-v8a has NEON at baseline
+# and is unaffected. The vendored ARMv7 fp16 guard patch remains applied:
+# ARMv7 NEON has no fp16 arithmetic, which is exactly the case it guards.
+# ---------------------------------------------------------------------------
+if(ANDROID AND ANDROID_ABI STREQUAL "armeabi-v7a")
+    add_compile_options(-march=armv7-a -mfpu=neon -mfloat-abi=softfp)
+endif()
+
+# ---------------------------------------------------------------------------
 # llama.cpp / ggml build options.
 # This is the single source of truth: the Gradle build passes the same
 # values, and the CI feasibility jobs invoke CMake directly against this file.

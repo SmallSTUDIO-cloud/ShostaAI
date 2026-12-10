@@ -18,15 +18,16 @@ fun interface LoadProgressListener {
 }
 
 /**
- * Inference parameters. Defaults are conservative for low-RAM ARMv7 devices.
- *
- * [maxNewTokens] <= 0 (the default) means UNLIMITED generation: the turn ends
- * only when the model emits EOS, the user stops it, the context window is
- * exhausted, or an actual error occurs. Positive values are a debug/testing
- * ceiling and are never applied by default.
+ * Inference parameters. Defaults are adaptive (Master Optimization 002):
+ * [nCtx] 2048 is the MID-tier default; [ai.shosta.app.diagnostics.DeviceCapabilities]
+ * derives LOW=1024 / MID=2048 / HIGH=4096 at load time when the user has not
+ * explicitly set a value. [maxNewTokens] <= 0 (the default) means UNLIMITED
+ * generation: the turn ends only when the model emits EOS, the user stops it,
+ * the context window is exhausted, or an actual error occurs. Positive values
+ * are a debug/testing ceiling and are never applied by default.
  */
 data class EngineParams(
-    val nCtx: Int = 1024,
+    val nCtx: Int = 2048,
     val nThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
     val nBatch: Int = 256,
     val maxNewTokens: Int = 0,
@@ -78,6 +79,8 @@ data class GenStats(
     val prefillTokensPerSecond: Double = 0.0,
     /** True when the state diverged from the rendered history and everything was re-prefilled. */
     val fullReprefill: Boolean = false,
+    /** True when the turn ended because the context window filled up (partial answer preserved). */
+    val contextExhausted: Boolean = false,
 )
 
 /**
@@ -257,6 +260,7 @@ object LlamaEngine {
             prefillMs = if (v.size > 8) v[8].toLong() else 0,
             prefillTokensPerSecond = if (v.size > 9) v[9] else 0.0,
             fullReprefill = v.size > 10 && v[10] >= 0.5,
+            contextExhausted = v.size > 11 && v[11] >= 0.5,
         )
     }
 

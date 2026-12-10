@@ -1,0 +1,195 @@
+package ai.shosta.app.ui.markdown
+
+/**
+ * Best-effort LaTeX-lite → Unicode renderer for inline math text.
+ *
+ * Design goals (Master Optimization 002 - math rendering):
+ *  - Linear (single-line) rendering only: what a Compose text run can
+ *    display. No stacked fractions or 2-D layout; `\frac{a}{b}` prints as
+ *    "a⁄b". True typeset math would need a WebView/JS engine and is
+ *    deliberately out of scope for a 4 GB device.
+ *  - TOTAL and CONSERVATIVE: any construct that does not parse is left
+ *    exactly as-is. Never throws, never produces tofu for valid input.
+ *  - Unicode-native output: precomposed super/subscripts, Greek letters and
+ *    math symbols, which the platform fonts already render on Android.
+ *  - Code spans are NEVER passed through this function (the inline parser
+ *    routes Inline.Code elsewhere), so `x^2` in code stays `x^2`.
+ *
+ * Two strictness modes:
+ *  - default (prose): an underscore between two letters stays literal, so
+ *    snake_case identifiers in prose are never mangled. Super/subscripts
+ *    with digits and all other math transforms still apply.
+ *  - strict ($...$ math runs): all transforms apply, including intraword
+ *    subscripts (\sum_{i=1}), because the $...$ delimiters already
+ *    disambiguate math from identifiers.
+ *
+ * Supported: $...$ inline math, \frac/\dfrac, \sqrt, ^{}/^x, _{}/_x, common
+ * Greek and symbols (\pi \theta \sum \int \infty \neq \le \ge \approx
+ * \times \cdot \pm \alpha..\omega \Delta \Sigma \Pi \Omega),
+ * \begin{bmatrix}…\end{bmatrix} (single line), \text{}, spacing escapes,
+ * \\{ \\} \\% \\& \\ \\. Nested \frac{}{} and matrices are not supported
+ * (left as literal LaTeX, never corrupted).
+ */
+object MathText {
+
+    private val SUPERSCRIPT = mapOf(
+        '0' to '⁰', '1' to '¹', '2' to '²', '3' to '³', '4' to '⁴',
+        '5' to '⁵', '6' to '⁶', '7' to '⁷', '8' to '⁸', '9' to '⁹',
+        '+' to '⁺', '-' to '⁻', '=' to '⁼', '(' to '⁽', ')' to '⁾',
+        'n' to 'ⁿ', 'i' to 'ⁱ',
+        'a' to 'ᵃ', 'b' to 'ᵇ', 'c' to 'ᶜ', 'd' to 'ᵈ', 'e' to 'ᵉ',
+        'f' to 'ᶠ', 'g' to 'ᵍ', 'h' to 'ʰ', 'j' to 'ʲ', 'k' to 'ᵏ',
+        'l' to 'ˡ', 'm' to 'ᵐ', 'o' to 'ᵒ', 'p' to 'ᵖ', 'r' to 'ʳ',
+        's' to 'ˢ', 't' to 'ᵗ', 'u' to 'ᵘ', 'v' to 'ᵛ', 'w' to 'ʷ',
+        'x' to 'ˣ', 'y' to 'ʸ', 'z' to 'ᶻ',
+    )
+
+    private val SUBSCRIPT = mapOf(
+        '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
+        '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉',
+        '+' to '₊', '-' to '₋', '=' to '₌', '(' to '₍', ')' to '₎',
+        'a' to 'ₐ', 'e' to 'ₑ', 'h' to 'ₕ', 'i' to 'ᵢ', 'j' to 'ⱼ',
+        'k' to 'ₖ', 'l' to 'ₗ', 'm' to 'ₘ', 'n' to 'ₙ', 'o' to 'ₒ',
+        'p' to 'ₚ', 'r' to 'ᵣ', 's' to 'ₛ', 't' to 'ₜ', 'u' to 'ᵤ',
+        'v' to 'ᵥ', 'x' to 'ₓ',
+    )
+
+    private val SYMBOLS = mapOf(
+        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ",
+        "epsilon" to "ε", "zeta" to "ζ", "eta" to "η", "theta" to "θ",
+        "iota" to "ι", "kappa" to "κ", "lambda" to "λ", "mu" to "μ",
+        "nu" to "ν", "xi" to "ξ", "pi" to "π", "rho" to "ρ",
+        "sigma" to "σ", "tau" to "τ", "phi" to "φ", "chi" to "χ",
+        "psi" to "ψ", "omega" to "ω",
+        "Gamma" to "Γ", "Delta" to "Δ", "Theta" to "Θ", "Lambda" to "Λ",
+        "Xi" to "Ξ", "Pi" to "Π", "Sigma" to "Σ", "Phi" to "Φ",
+        "Psi" to "Ψ", "Omega" to "Ω",
+        "infty" to "∞", "neq" to "≠", "ne" to "≠", "le" to "≤", "leq" to "≤",
+        "ge" to "≥", "geq" to "≥", "approx" to "≈", "times" to "×",
+        "cdot" to "·", "pm" to "±", "mp" to "∓", "div" to "÷",
+        "rightarrow" to "→", "to" to "→", "leftarrow" to "←",
+        "Rightarrow" to "⇒", "Leftarrow" to "⇐", "leftrightarrow" to "↔",
+        "sum" to "∑", "int" to "∫", "oint" to "∮", "prod" to "∏",
+        "partial" to "∂", "nabla" to "∇", "in" to "∈", "notin" to "∉",
+        "subset" to "⊂", "supset" to "⊃", "subseteq" to "⊆", "supseteq" to "⊇",
+        "cup" to "∪", "cap" to "∩", "emptyset" to "∅", "varnothing" to "∅",
+        "forall" to "∀", "exists" to "∃", "perp" to "⊥", "parallel" to "∥",
+        "oplus" to "⊕", "otimes" to "⊗", "circ" to "∘", "degree" to "°",
+        "langle" to "⟨", "rangle" to "⟩", "lfloor" to "⌊", "rfloor" to "⌋",
+        "lceil" to "⌈", "rceil" to "⌉", "ldots" to "…", "cdots" to "⋯",
+        "hbar" to "ℏ", "ell" to "ℓ", "Re" to "ℜ", "Im" to "ℑ",
+        "propto" to "∝", "sim" to "∼", "simeq" to "≃", "equiv" to "≡",
+        "Leftrightarrow" to "⇔", "iff" to "⇔", "mid" to "|",
+        "wedge" to "∧", "vee" to "∨", "neg" to "¬", "angle" to "∠",
+    )
+
+    private val ESCAPES = mapOf(
+        "\\{" to "{", "\\}" to "}", "\\%" to "%", "\\&" to "&", "\\_" to "_",
+        "\\#" to "#", "\\$" to "$", "\\^" to "^", "\\~" to "~",
+    )
+
+    /** Characters that, inside $...$, mark the run as math (not currency). */
+    private val MATH_INDICATORS = Regex("""[\\^_=<>+*×÷√∑∫π≠≤≥±→−-]""")
+
+    private val INLINE_MATH = Regex("""\$([^$\n]{1,300})\$""")
+
+    /** Public entry point: prose-mode rendering. */
+    fun render(text: String): String = renderInternal(text, strict = false)
+
+    private fun renderInternal(text: String, strict: Boolean): String {
+        if (text.isEmpty()) return text
+        var s = text
+
+        // 1) $...$ inline math: recursively render STRICT and drop the
+        //    delimiters. Only when the body contains a math indicator (so
+        //    "$5 and $10" currency survives untouched).
+        s = INLINE_MATH.replace(s) { m ->
+            val body = m.groupValues[1]
+            if (MATH_INDICATORS.containsMatchIn(body)) renderInternal(body, strict = true) else m.value
+        }
+
+        // 2) Matrices -> single line: \begin{bmatrix} a & b \\ c & d \end{bmatrix}
+        s = MATRIX.replace(s) { m -> renderMatrix(m.groupValues[1], m.groupValues[2]) }
+
+        // 3) \text{...} / \mathrm{...} / \mathbf{...} -> inner text
+        s = Regex("""\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}""")
+            .replace(s) { it.groupValues[1] }
+
+        // 4) Fractions (non-nested): \frac{a}{b} -> a⁄b, operands with a
+        //    binary operator get parenthesised for unambiguous reading.
+        s = FRACTION.replace(s) { m ->
+            val a = m.groupValues[1].trim()
+            val b = m.groupValues[2].trim()
+            fracOperand(a) + "⁄" + fracOperand(b)
+        }
+
+        // 5) Square root
+        s = Regex("""\\sqrt\{([^{}]*)\}""").replace(s) { "√(" + it.groupValues[1] + ")" }
+        s = Regex("""\\sqrt\s+([A-Za-z0-9])""").replace(s) { "√" + it.groupValues[1] }
+
+        // 6) Super / subscripts (runs in braces or a single bare char).
+        s = Regex("""(?<!\\)\^\{([^{}]*)\}""").replace(s) { m -> superRun(m.groupValues[1]) ?: m.value }
+        s = Regex("""(?<!\\)\^([A-Za-z0-9+\-=()])""").replace(s) { m -> superRun(m.groupValues[1]) ?: m.value }
+        if (strict) {
+            s = Regex("""(?<!\\)_\{([^{}]*)\}""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = Regex("""(?<!\\)_([A-Za-z0-9+\-=()ij])""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+        } else {
+            // Subscript guard (prose): an underscore between two letters
+            // stays literal so snake_case identifiers are never mangled.
+            s = Regex("""(?<![A-Za-zÀ-ɏ])_\{([^{}]*)\}""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = Regex("""(?<![A-Za-zÀ-ɏ])_([A-Za-z0-9+\-=()])""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = Regex("""(?<=[A-Za-zÀ-ɏ])_([0-9])""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+        }
+
+        // 7) Symbols (Greek + relations + operators).
+        s = Regex("""\\([A-Za-z]+)""").replace(s) { m -> SYMBOLS[m.groupValues[1]] ?: m.value }
+
+        // 8) Spacing escapes and two-char escapes (matrices consumed already).
+        s = s.replace("\\left", "").replace("\\right", "")
+        s = s.replace("\\,", " ").replace("\\;", " ").replace("\\:", " ").replace("\\!", "")
+        for ((k, v) in ESCAPES) s = s.replace(k, v)
+        s = s.replace("\\\\", "\\") // remaining double backslash -> single
+
+        return s
+    }
+
+    // ------------------------------------------------------------------
+
+    private val MATRIX = Regex(
+        """\\begin\{(matrix|pmatrix|bmatrix|vmatrix)\}(.*?)\\end\{\1\}""",
+        setOf(RegexOption.DOT_MATCHES_ALL),
+    )
+
+    private val FRACTION = Regex("""\\d?frac\{([^{}]*)\}\{([^{}]*)\}""")
+
+    private fun fracOperand(x: String): String =
+        if (Regex(""".*[+\-=*/<>^_].*""").matches(x)) "($x)" else x
+
+    private fun superRun(run: String): String? {
+        val out = StringBuilder()
+        for (c in run) {
+            val mapped = SUPERSCRIPT[c] ?: return null
+            out.append(mapped)
+        }
+        return out.toString()
+    }
+
+    private fun subRun(run: String): String? {
+        val out = StringBuilder()
+        for (c in run) {
+            val mapped = SUBSCRIPT[c] ?: return null
+            out.append(mapped)
+        }
+        return out.toString()
+    }
+
+    private fun renderMatrix(kind: String, body: String): String {
+        val open = if (kind == "bmatrix" || kind == "vmatrix") "[" else "("
+        val close = if (kind == "bmatrix" || kind == "vmatrix") "]" else ")"
+        val rows = body.split("\\\\").map { it.trim() }.filter { it.isNotEmpty() }
+        val renderedRows = rows.map { row ->
+            row.split('&').joinToString("  ") { cell -> renderInternal(cell.trim(), strict = true) }
+        }
+        return open + renderedRows.joinToString(" ; ") + close
+    }
+}

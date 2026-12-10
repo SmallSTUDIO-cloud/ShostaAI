@@ -90,7 +90,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val turn = withContext(Dispatchers.IO) { LlamaEngine.startTurn(history) }
                 if (turn.trimmed) {
                     append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
-                        "Context limit reached - older messages were removed to make room."))
+                        "Context limit reached - older messages were removed to make room. " +
+                            "Send \"continue\" to keep the answer going (reuses the cached context)."))
                 }
 
                 while (isActive) {
@@ -122,10 +123,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 if (stats.firstTokenMs >= 0) append(" · first token ${stats.firstTokenMs} ms")
                                 if (stats.newTokens > 0) {
                                     append(" · prompt ${stats.newTokens} tok")
+                                    if (stats.reusedTokens > 0) {
+                                        append(" (reused ${stats.reusedTokens})")
+                                    }
                                     if (stats.prefillTokensPerSecond > 0) {
                                         append(" @ ${String.format("%.1f", stats.prefillTokensPerSecond)} tok/s")
                                     }
                                 }
+                                if (stats.kvPositions > 0) append(" · ctx ${stats.kvPositions}")
                             }.ifBlank { null }
 
                             updateLast { msg ->
@@ -141,11 +146,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             updateLast { it.copy(text = snapshot, streaming = true) }
                         }
                     }
-                    if (step.aborted) {
-                        append(ChatMessage(idSeq.incrementAndGet(), Role.INFO, "Generation stopped."))
-                        break
-                    }
-                    if (step.done) break
+                        if (step.aborted) {
+                            append(ChatMessage(idSeq.incrementAndGet(), Role.INFO, "Generation stopped."))
+                            break
+                        }
+                        if (step.done) {
+                            val finalStats = LlamaEngine.stats()
+                            if (finalStats.contextExhausted) {
+                                append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
+                                    "Context window full (${finalStats.kvPositions} tokens) - the response was preserved. " +
+                                        "Start a new chat, raise the context length in Settings, or send \"continue\"."))
+                            }
+                            break
+                        }
                 }
 
                 // P5-D: user-visible streaming latency, separated from native
