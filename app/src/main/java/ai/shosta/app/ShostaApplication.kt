@@ -34,19 +34,8 @@ class ShostaApplication : Application() {
         super.onCreate()
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            val report = buildReport(thread, throwable)
             runCatching {
-                val report = StringWriter().use { sw ->
-                    throwable.printStackTrace(PrintWriter(sw))
-                    buildString {
-                        append("Shosta AI crash report\n")
-                        append("time: ")
-                            .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
-                            .append('\n')
-                        append("thread: ").append(thread.name).append('\n')
-                        append("exception: ").append(throwable.toString()).append("\n\n")
-                        append(sw.toString())
-                    }
-                }
                 FileOutputStream(File(filesDir, "crash-report.txt"), false).use {
                     it.write(report.toByteArray())
                 }
@@ -57,6 +46,22 @@ class ShostaApplication : Application() {
             } else {
                 Runtime.getRuntime().exit(10)
             }
+        }
+    }
+
+    private fun buildReport(thread: Thread, throwable: Throwable): String {
+        val stack = StringWriter().use { sw ->
+            throwable.printStackTrace(PrintWriter(sw))
+            sw.toString()
+        }
+        return buildString {
+            append("Shosta AI crash report\n")
+            append("time: ")
+                .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
+                .append('\n')
+            append("thread: ").append(thread.name).append('\n')
+            append("exception: ").append(throwable.toString()).append("\n\n")
+            append(stack)
         }
     }
 }
