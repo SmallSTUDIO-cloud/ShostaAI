@@ -44,7 +44,8 @@ class CodeHighlighterTest {
         val tokens = CodeHighlighter.highlight(code, "python")
         assertTrue(tokens.any { code.substring(it.start, it.end) == "def" && it.kind == CodeHighlighter.Kind.KEYWORD })
         assertTrue(tokens.any { it.kind == CodeHighlighter.Kind.COMMENT })
-        assertEquals(1, tokens.count { it.kind == CodeHighlighter.Kind.KEYWORD })
+        // def + return are both keywords; the comment suppresses "if"/"for"
+        assertEquals(2, tokens.count { it.kind == CodeHighlighter.Kind.KEYWORD })
     }
 
     @Test

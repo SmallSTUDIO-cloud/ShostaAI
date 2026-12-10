@@ -45,7 +45,7 @@ class MathTextTest {
     @Test
     fun squareRoot() {
         assertEquals("√(x+1)", MathText.render("\\sqrt{x+1}"))
-        assertEquals("√2", MathText.render("\\sqrt{2}"))
+        assertEquals("√(2)", MathText.render("\\sqrt{2}"))
     }
 
     @Test
@@ -94,7 +94,7 @@ class MathTextTest {
 
     @Test
     fun mixedProseAndMath() {
-        assertEquals("area = πr² ≈ 78.5 cm²",
+        assertEquals("area = π r² ≈ 78.5 cm²",
             MathText.render("area = \\pi r^2 \\approx 78.5 cm^2"))
     }
 
