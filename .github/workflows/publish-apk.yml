@@ -64,10 +64,17 @@ jobs:
         run: |
           set -euo pipefail
           cat > release-notes.md <<NOTES
-          ## Shosta AI - Experimental Prototype 001
+          ## Shosta AI - Experimental Prototype (emergency startup-crash diagnostic)
 
           Universal APK (offline on-device LLM chat) built by CI from
           commit \`${GITHUB_SHA:0:7}\` on \`${GITHUB_REF_NAME}\`.
+
+          **This build captures startup crashes**: it carries an
+          UncaughtException handler that writes files/crash-report.txt before
+          dying. If the app crashes on launch on the Galaxy M02s, retrieve it with
+          `adb shell run-as ai.shosta.app cat files/crash-report.txt`, or capture
+          `adb logcat -b crash`. Native crashes (SIGSEGV/SIGABRT/SIGILL) appear
+          only in logcat / tombstones, never in crash-report.txt.
 
           - **Model:** Qwen3.5-2B Q4_K_M (GGUF), downloaded by the app on
             first launch from gguf/Qwen3.5-2B-GGUF and verified by SHA-256
@@ -93,7 +100,7 @@ jobs:
             app/build/outputs/apk/release/*.apk \
             --prerelease \
             --target "${GITHUB_SHA}" \
-            --title "Shosta AI Prototype 001 - universal APK (armv7 + arm64)" \
+            --title "Shosta AI Prototype - universal APK (armv7 + arm64) - emergency startup-crash diagnostic" \
             --notes-file release-notes.md
           echo "Published: https://github.com/${GITHUB_REPOSITORY}/releases/tag/prototype-latest"
 

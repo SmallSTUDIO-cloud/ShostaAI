@@ -96,14 +96,27 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------
 
     private suspend fun refreshOnStartup() = withContext(Dispatchers.IO) {
-        val reg = repo.registeredModel()
-        when {
-            reg == null -> _state.update {
-                it.copy(phase = ModelPhase.NotInstalled, registered = null, permissionLost = false)
+        try {
+            val reg = repo.registeredModel()
+            when {
+                reg == null -> _state.update {
+                    it.copy(phase = ModelPhase.NotInstalled, registered = null, permissionLost = false)
+                }
+                reg.verified && repo.modelUriStillAccessible(reg.uri) -> loadModel(reg)
+                else -> _state.update {
+                    it.copy(phase = ModelPhase.NotInstalled, registered = reg, permissionLost = true)
+                }
             }
-            reg.verified && repo.modelUriStillAccessible(reg.uri) -> loadModel(reg)
-            else -> _state.update {
-                it.copy(phase = ModelPhase.NotInstalled, registered = reg, permissionLost = true)
+        } catch (t: Throwable) {
+            // Emergency (002): never let the startup probe take the process
+            // down - surface it as a visible error state instead.
+            _state.update {
+                it.copy(
+                    phase = ModelPhase.Error(
+                        "startup discovery failed: ${t.message ?: t.javaClass.simpleName}"
+                    ),
+                    isModelLoaded = false,
+                )
             }
         }
     }
@@ -192,8 +205,10 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             val reg = repo.registeredModel()
                 ?: throw IllegalStateException("registration failed")
             loadModel(reg)
-        } catch (e: Exception) {
-            _state.update { it.copy(phase = ModelPhase.Error(e.message ?: "verification failed")) }
+        } catch (t: Throwable) {
+            _state.update {
+                it.copy(phase = ModelPhase.Error(t.message ?: t.javaClass.simpleName))
+            }
         }
     }
 
@@ -221,8 +236,10 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                     repo.registerModel(uri, verified = true)
                     val reg = repo.registeredModel() ?: throw IllegalStateException("registration failed")
                     loadModel(reg)
-                } catch (e: Exception) {
-                    _state.update { it.copy(phase = ModelPhase.Error(e.message ?: "verification failed")) }
+                } catch (t: Throwable) {
+                    _state.update {
+                        it.copy(phase = ModelPhase.Error(t.message ?: t.javaClass.simpleName))
+                    }
                 }
             }
         }
@@ -265,17 +282,24 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                     isModelLoaded = true,
                 )
             }
-        } catch (e: Exception) {
-            // Never claim Ready when loading failed.
+        } catch (t: Throwable) {
+            // Never claim Ready when loading failed. Catching Throwable (not
+            // just Exception) keeps linkage errors - e.g. an unloadable
+            // libshosta_ai.so - from killing the process outright.
             _state.update {
-                it.copy(phase = ModelPhase.Error(e.message ?: "model load failed"), isModelLoaded = false)
+                it.copy(
+                    phase = ModelPhase.Error(
+                        "model load failed: ${t.message ?: t.javaClass.simpleName}"
+                    ),
+                    isModelLoaded = false,
+                )
             }
         }
     }
 
     fun reloadModel() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) { LlamaEngine.unload() }
+            runCatching { withContext(Dispatchers.IO) { LlamaEngine.unload() } }
             _state.update { it.copy(isModelLoaded = false) }
             val reg = repo.registeredModel()
             if (reg != null && reg.verified && repo.modelUriStillAccessible(reg.uri)) {
@@ -307,8 +331,10 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                                 "The registered model was NOT modified."
                         )
                     }
-                } catch (e: Exception) {
-                    _state.update { it.copy(phase = ModelPhase.Error(e.message ?: "verification failed")) }
+                } catch (t: Throwable) {
+                    _state.update {
+                        it.copy(phase = ModelPhase.Error(t.message ?: t.javaClass.simpleName))
+                    }
                 }
             }
         }
@@ -325,7 +351,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             }
             val reg = repo.registeredModel()
             if (reg != null && reg.verified && repo.modelUriStillAccessible(reg.uri)) {
-                withContext(Dispatchers.IO) { LlamaEngine.unload() }
+                runCatching { withContext(Dispatchers.IO) { LlamaEngine.unload() } }
                 loadModel(reg)
             } else {
                 _state.update { it.copy(phase = ModelPhase.NotInstalled) }
@@ -395,7 +421,8 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     fun isWifiConnected(): Boolean = NetworkProbe.isWifi(getApplication())
 
     fun memoryText(): String {
-        val snap = LlamaEngine.memorySnapshot() ?: return "engine not initialized"
+        val snap = runCatching { LlamaEngine.memorySnapshot() }.getOrNull()
+            ?: return "engine stats unavailable"
         return buildString {
             appendLine("Process RSS: ${humanBytes(snap.rssKb * 1024)}")
             if (snap.rssAnonKb > 0 || snap.rssFileKb > 0) {
@@ -411,7 +438,8 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun generationStatsText(): String {
-        val st = LlamaEngine.stats()
+        val st = runCatching { LlamaEngine.stats() }.getOrNull()
+            ?: return "engine stats unavailable"
         if (st.tokens <= 0) return "no generation yet"
         return buildString {
             appendLine("Last turn: ${st.tokens} tokens in ${String.format("%.2f", st.seconds)} s")
@@ -427,7 +455,9 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun systemInfoText(): String = LlamaEngine.systemInfo()
+    fun systemInfoText(): String =
+        runCatching { LlamaEngine.systemInfo() }
+            .getOrElse { "engine info unavailable: ${it.message ?: it.javaClass.simpleName}" }
 
     fun temperatureText(): String {
         val c = ThermalProbe.bestEffortCelsius()
@@ -447,7 +477,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             .ifEmpty { "unavailable on this device (SELinux restrictions)" }
 
     fun loadTimeText(): String {
-        val s = LlamaEngine.loadSeconds()
+        val s = runCatching { LlamaEngine.loadSeconds() }.getOrDefault(0.0)
         return if (s > 0) String.format("%.2f s", s) else "n/a"
     }
 }
