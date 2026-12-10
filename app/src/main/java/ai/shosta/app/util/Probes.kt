@@ -27,13 +27,13 @@ object BatteryProbe {
             null,
             android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED),
         ) ?: return null
-        val level = intent.getIntExtra(android.content.BatteryManager.EXTRA_LEVEL, -1)
-        val scale = intent.getIntExtra(android.content.BatteryManager.EXTRA_SCALE, 100)
-        val tempDeciC = intent.getIntExtra(android.content.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-        val voltageMv = intent.getIntExtra(android.content.BatteryManager.EXTRA_VOLTAGE, -1)
-        val status = intent.getIntExtra(android.content.BatteryManager.EXTRA_STATUS, -1)
-        val charging = status == android.content.BatteryManager.BATTERY_STATUS_CHARGING ||
-            status == android.content.BatteryManager.BATTERY_STATUS_FULL
+        val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100)
+        val tempDeciC = intent.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+        val voltageMv = intent.getIntExtra(android.os.BatteryManager.EXTRA_VOLTAGE, -1)
+        val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == android.os.BatteryManager.BATTERY_STATUS_FULL
         val pct = if (level >= 0 && scale > 0) level * 100 / scale else -1
         buildString {
             if (pct >= 0) append("$pct%")
