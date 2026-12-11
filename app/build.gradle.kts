@@ -15,7 +15,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1.0-proto3-crashcapture"
+        versionName = "0.1.0-proto4-crashguard"
 
         // ------------------------------------------------------------------
         // Both ARM ABIs are packaged into every APK/AAB. Android picks the

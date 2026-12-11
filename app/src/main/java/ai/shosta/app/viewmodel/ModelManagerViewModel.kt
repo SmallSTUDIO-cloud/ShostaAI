@@ -15,6 +15,7 @@ import ai.shosta.app.storage.ModelRepository
 import ai.shosta.app.storage.RegisteredModel
 import ai.shosta.app.diagnostics.DeviceCapabilities
 import ai.shosta.app.util.BatteryProbe
+import ai.shosta.app.util.CrashReports
 import ai.shosta.app.util.CpuProbe
 import ai.shosta.app.util.NetworkProbe
 import ai.shosta.app.util.ThermalProbe
@@ -97,12 +98,29 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun refreshOnStartup() = withContext(Dispatchers.IO) {
         try {
+            val app = getApplication<Application>()
+            // Emergency diagnostic (002): NEVER auto-load the native model at
+            // startup when a crash report exists - otherwise every launch dies
+            // in the same place and the captured evidence is unreadable (the
+            // Compose layer never gets to show it). A normal load can still be
+            // triggered manually (setup dialog -> Find Existing AI Brain).
+            val crashGuard = CrashReports.hasAny(app)
+            CrashReports.appendBreadcrumb(app, "refreshOnStartup: crashGuard=$crashGuard")
             val reg = repo.registeredModel()
             when {
                 reg == null -> _state.update {
                     it.copy(phase = ModelPhase.NotInstalled, registered = null, permissionLost = false)
                 }
-                reg.verified && repo.modelUriStillAccessible(reg.uri) -> loadModel(reg)
+                crashGuard -> {
+                    CrashReports.appendBreadcrumb(app, "auto-load SKIPPED (crash report present)")
+                    _state.update {
+                        it.copy(phase = ModelPhase.NotInstalled, registered = reg, permissionLost = false)
+                    }
+                }
+                reg.verified && repo.modelUriStillAccessible(reg.uri) -> {
+                    CrashReports.appendBreadcrumb(app, "auto-load: verified, opening model pfd")
+                    loadModel(reg)
+                }
                 else -> _state.update {
                     it.copy(phase = ModelPhase.NotInstalled, registered = reg, permissionLost = true)
                 }
@@ -252,8 +270,14 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun loadModel(reg: RegisteredModel) = withContext(Dispatchers.IO) {
         _state.update { it.copy(phase = ModelPhase.Loading, loadProgress = 0f) }
         try {
+            val app = getApplication<Application>()
+            CrashReports.appendBreadcrumb(app, "loadModel: enter")
             val s = currentSettings()
             val profile = deviceProfile()
+            CrashReports.appendBreadcrumb(
+                app,
+                "loadModel: params nCtx=${s.nCtx} nThreads=${s.nThreads} nBatch=${profile.recommendedNBatch} tier=${profile.tier} abi=${profile.abi} ramMb=${profile.totalRamMb}",
+            )
             val params = EngineParams(
                 nCtx = s.nCtx,
                 nThreads = s.nThreads,
@@ -263,6 +287,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             var pfd: ParcelFileDescriptor? = null
             try {
                 pfd = repo.openModelReadPfd(reg.uri)
+                CrashReports.appendBreadcrumb(app, "loadModel: pfd opened, calling nativeLoadModel")
                 // The engine dups() the descriptor and memory-maps from it;
                 // our own reference can be closed immediately after.
                 LlamaEngine.loadModel(pfd.fd, params) { v ->
@@ -274,6 +299,8 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (_: Exception) {
                 }
             }
+            CrashReports.appendBreadcrumb(getApplication(), "loadModel: native returned OK")
+            CrashReports.clearBreadcrumb(getApplication())
             _state.update {
                 it.copy(
                     phase = ModelPhase.Ready,
