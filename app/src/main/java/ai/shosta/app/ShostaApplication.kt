@@ -2,6 +2,7 @@ package ai.shosta.app
 
 import android.app.Application
 import android.util.Log
+import ai.shosta.app.engine.LlamaEngine
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
@@ -32,6 +33,13 @@ class ShostaApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Emergency diagnostic (002): install the native crash capture before
+        // any model work so a native abort during auto-load leaves a readable
+        // file in filesDir (shown at the next launch). Best effort: if the
+        // library is missing or broken, startup robustness paths below handle it.
+        runCatching {
+            LlamaEngine.initCrashCapture(File(filesDir, "crash-native.txt").absolutePath)
+        }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val report = buildReport(thread, throwable)

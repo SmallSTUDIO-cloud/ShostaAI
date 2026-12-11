@@ -113,6 +113,19 @@ object LlamaEngine {
     }
 
     /**
+     * Emergency diagnostic (Master Optimization 002): install the native
+     * signal handler (SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT) that writes the
+     * crashing signal, fault address, PC/LR and the responsible library to
+     * [path] before the process dies. Call as early as possible (it is
+     * invoked from Application.onCreate in the diagnostic build); calling it
+     * also loads the native library, so failures surface immediately instead
+     * of during model load.
+     */
+    fun initCrashCapture(path: String) {
+        nativeInitCrashCapture(path)
+    }
+
+    /**
      * Loads the model from an open file descriptor (obtained through the
      * Storage Access Framework). The native side dups() the descriptor and
      * keeps it alive for the whole memory-mapped lifetime - the caller may
@@ -293,4 +306,5 @@ object LlamaEngine {
     private external fun nativeSystemInfo(): String
     private external fun nativeStats(handle: Long): DoubleArray
     private external fun nativeLoadSeconds(handle: Long): Double
+    private external fun nativeInitCrashCapture(path: String)
 }

@@ -176,6 +176,9 @@ fun MainScreen(
             )
         }
 
+        // Diagnostic build: surface the previous native/JVM crash report.
+        CrashReportDialog()
+
         if (settingsVisible) {
             SettingsSheet(
                 vm = modelVm,

@@ -365,3 +365,215 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeLoadSeconds(JNIEnv *, jobject, jlong
 }
 
 } // extern "C"
+// ===========================================================================
+// Emergency native crash capture (Master Optimization 002 diagnostic).
+//
+// Installs async-signal-safe handlers (SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT)
+// that record the signal, the fault address, the faulting PC and its LR, and
+// the library the PC belongs to (from /proc/self/maps) into a file in the
+// app's filesDir - so a crash on a device with no adb/logcat leaves an
+// on-device, selectable report (shown at the next launch by the diagnostic
+// build). Nothing here changes engine behaviour; the process still dies.
+// ===========================================================================
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ucontext.h>
+#include <unistd.h>
+
+namespace {
+
+// Set by Java (filesDir path) before the first engine call; read inside the handler.
+char g_crash_path[512] = {0};
+
+void raw_append(char *buf, size_t cap, size_t *n, const char *s) {
+    while (s && *s && *n < cap - 1) buf[(*n)++] = *s++;
+    buf[*n] = '\0';
+}
+
+void raw_append_hex(char *buf, size_t cap, size_t *n, uintptr_t v) {
+    int digits = 1;
+    uintptr_t t = v;
+    while (t >>= 4) digits++;
+    if (*n + 2 + (size_t)digits >= cap) return;
+    buf[(*n)++] = '0';
+    buf[(*n)++] = 'x';
+    for (int i = digits - 1; i >= 0; i--) {
+        int nib = (int)((v >> (i * 4)) & 0xf);
+        buf[(*n)++] = (char)(nib < 10 ? '0' + nib : 'a' + nib - 10);
+    }
+    buf[*n] = '\0';
+}
+
+void raw_append_dec(char *buf, size_t cap, size_t *n, int v) {
+    char tmp[16];
+    int i = 0;
+    bool neg = v < 0;
+    unsigned uv = neg ? (unsigned)(-v) : (unsigned)v;
+    if (uv == 0) tmp[i++] = '0';
+    while (uv) { tmp[i++] = (char)('0' + uv % 10); uv /= 10; }
+    if (neg) tmp[i++] = '-';
+    while (i > 0 && *n < cap - 1) buf[(*n)++] = tmp[--i];
+    buf[*n] = '\0';
+}
+
+bool parse_hex(const char **pp, uintptr_t *out) {
+    uintptr_t v = 0;
+    bool any = false;
+    while (**pp) {
+        char c = **pp;
+        int d = -1;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = (int)(c - 'a') + 10;
+        else if (c >= 'A' && c <= 'F') d = (int)(c - 'A') + 10;
+        if (d < 0) break;
+        v = (v << 4) | (uintptr_t)d;
+        any = true;
+        (*pp)++;
+    }
+    *out = v;
+    return any;
+}
+
+const char *signal_name(int sig) {
+    switch (sig) {
+        case SIGSEGV: return "SIGSEGV";
+        case SIGBUS:  return "SIGBUS";
+        case SIGILL:  return "SIGILL";
+        case SIGFPE:  return "SIGFPE";
+        case SIGABRT: return "SIGABRT";
+        default:      return "SIG?";
+    }
+}
+
+void crash_handler(int sig, siginfo_t *info, void *uc_v) {
+    char buf[8192];
+    size_t n = 0;
+    buf[0] = '\0';
+    const size_t cap = sizeof(buf);
+
+    raw_append(buf, cap, &n, "Shosta AI NATIVE crash (diagnostic build)\nsignal: ");
+    raw_append_dec(buf, cap, &n, sig);
+    raw_append(buf, cap, &n, " (");
+    raw_append(buf, cap, &n, signal_name(sig));
+    raw_append(buf, cap, &n, ")\nfault address: ");
+    raw_append_hex(buf, cap, &n, (uintptr_t)info->si_addr);
+
+    ucontext_t *uc = (ucontext_t *)uc_v;
+    uintptr_t pc = 0, lr = 0;
+#if defined(__aarch64__)
+    if (uc) {
+        pc = (uintptr_t)uc->uc_mcontext.pc;
+        lr = (uintptr_t)uc->uc_mcontext.regs[30];
+    }
+#else
+    if (uc) {
+        pc = (uintptr_t)uc->uc_mcontext.arm_pc;
+        lr = (uintptr_t)uc->uc_mcontext.arm_lr;
+    }
+#endif
+    raw_append(buf, cap, &n, "\npc: ");
+    raw_append_hex(buf, cap, &n, pc);
+    raw_append(buf, cap, &n, "\nlr: ");
+    raw_append_hex(buf, cap, &n, lr);
+
+    // Identify which loaded library contains the faulting PC.
+    if (pc) {
+        int mfd = open("/proc/self/maps", O_RDONLY);
+        if (mfd >= 0) {
+            static char maps[64 * 1024];
+            ssize_t r = read(mfd, maps, sizeof(maps) - 1);
+            close(mfd);
+            if (r > 0) {
+                maps[r] = '\0';
+                for (const char *line = maps; *line; ) {
+                    const char *nl = strchr(line, '\n');
+                    size_t len = nl ? (size_t)(nl - line) : strlen(line);
+                    char linebuf[512];
+                    size_t l = len < sizeof(linebuf) - 1 ? len : sizeof(linebuf) - 1;
+                    memcpy(linebuf, line, l);
+                    linebuf[l] = '\0';
+                    const char *p = linebuf;
+                    uintptr_t start = 0, end = 0, off = 0;
+                    if (parse_hex(&p, &start) && *p == '-') {
+                        ++p;
+                        if (parse_hex(&p, &end) && pc >= start && pc < end) {
+                            while (*p == ' ') ++p;
+                            int perms = 0;
+                            while (*p && *p != ' ' && perms < 4) { ++p; ++perms; }
+                            while (*p == ' ') ++p;
+                            parse_hex(&p, &off);
+                            raw_append(buf, cap, &n, "\ncrash pc in: ");
+                            raw_append(buf, cap, &n, linebuf);
+                            raw_append(buf, cap, &n, "\npc file offset: ");
+                            raw_append_hex(buf, cap, &n, pc - start + off);
+                            break;
+                        }
+                    }
+                    line = nl ? nl + 1 : line + len;
+                }
+            }
+        }
+    }
+    raw_append(buf, cap, &n, "\n");
+
+    if (g_crash_path[0]) {
+        int fd = open(g_crash_path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        if (fd >= 0) {
+            size_t off = 0;
+            while (off < n) {
+                ssize_t w = write(fd, buf + off, n - off);
+                if (w <= 0) break;
+                off += (size_t)w;
+            }
+            close(fd);
+        }
+    }
+    // Also mirror to stderr (visible in logcat when someone can grab it).
+    size_t off = 0;
+    while (off < n) {
+        ssize_t w = write(STDERR_FILENO, buf + off, n - off);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+    _exit(128 + sig);
+}
+
+void install_crash_handlers() {
+    static char altstack[64 * 1024];
+    stack_t ss;
+    ss.ss_sp = altstack;
+    ss.ss_size = sizeof(altstack);
+    ss.ss_flags = 0;
+    sigaltstack(&ss, nullptr);
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sigemptyset(&sa.sa_mask);
+    sa.sa_sigaction = crash_handler;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESETHAND;
+    int sigs[] = {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT};
+    for (int i = 0; i < 5; i++) {
+        sigaction(sigs[i], &sa, nullptr);
+    }
+}
+
+} // namespace
+
+extern "C" {
+
+JNIEXPORT void JNICALL
+Java_ai_shosta_app_engine_LlamaEngine_nativeInitCrashCapture(JNIEnv *env, jobject, jstring jpath) {
+    if (jpath) {
+        const char *p = env->GetStringUTFChars(jpath, nullptr);
+        if (p) {
+            strncpy(g_crash_path, p, sizeof(g_crash_path) - 1);
+            g_crash_path[sizeof(g_crash_path) - 1] = '\0';
+            env->ReleaseStringUTFChars(jpath, p);
+        }
+    }
+    install_crash_handlers();
+}
+
+} // extern "C"
