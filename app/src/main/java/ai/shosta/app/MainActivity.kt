@@ -26,9 +26,10 @@ class MainActivity : ComponentActivity() {
     /** Single-file picker for "Find Existing AI Brain" (post-reinstall reuse). */
     /** Diagnostic build: framework dialog with selectable crash report (pre-Compose). */
     private fun showLastCrashIfAny() {
-        val report = runCatching { CrashReports.lastCrash(this) }.getOrNull() ?: return
-        val scroll = android.widget.ScrollView(this).apply {
-            addView(android.widget.TextView(this).apply {
+        val ctx = this
+        val report = runCatching { CrashReports.lastCrash(ctx) }.getOrNull() ?: return
+        val scroll = android.widget.ScrollView(ctx).apply {
+            addView(android.widget.TextView(ctx).apply {
                 text = report
                 setTextIsSelectable(true)
                 typeface = android.graphics.Typeface.MONOSPACE
@@ -40,7 +41,7 @@ class MainActivity : ComponentActivity() {
             .setTitle("Last crash (diagnostic build)")
             .setView(scroll)
             .setPositiveButton("Close", null)
-            .setNegativeButton("Delete report") { _, _ -> CrashReports.deleteAll(this) }
+            .setNegativeButton("Delete report") { _, _ -> CrashReports.deleteAll(ctx) }
             .setCancelable(false)
             .show()
     }

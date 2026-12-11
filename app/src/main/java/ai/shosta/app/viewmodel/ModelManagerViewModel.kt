@@ -313,6 +313,10 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             // Never claim Ready when loading failed. Catching Throwable (not
             // just Exception) keeps linkage errors - e.g. an unloadable
             // libshosta_ai.so - from killing the process outright.
+            CrashReports.appendBreadcrumb(
+                getApplication(),
+                "loadModel: EXCEPTION ${t.javaClass.simpleName}: ${t.message}",
+            )
             _state.update {
                 it.copy(
                     phase = ModelPhase.Error(
