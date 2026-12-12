@@ -14,7 +14,7 @@ android {
         applicationId = "ai.shosta.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
+        versionCode = 2
         versionName = "0.1.0-proto4-crashguard"
 
         // ------------------------------------------------------------------
@@ -63,6 +63,22 @@ android {
         }
     }
 
+    signingConfigs {
+        // Stable prototype sideload key, committed to the repository so every
+        // CI run produces APKs that install over the previous build. A fresh
+        // per-run debug keystore made every artifact signature-incompatible
+        // ("App not installed as package conflicts with an existing app").
+        // PUBLIC BY DESIGN - prototype sideloading only. Replace with a real
+        // upload keystore (not committed) before any Play distribution.
+        getByName("debug") {
+            storeFile = rootProject.file("signing/shosta-ci.p12")
+            storeType = "PKCS12"
+            storePassword = "shosta-ci-prototype"
+            keyAlias = "shosta-ci"
+            keyPassword = "shosta-ci-prototype"
+        }
+    }
+
     buildFeatures {
         compose = true
     }
@@ -73,8 +89,9 @@ android {
             // inspectable. Re-enable with proper keep rules for production.
             isMinifyEnabled = false
             isShrinkResources = false
-            // Prototype delivery: debug-signed so the APK/AAB can be
-            // sideloaded immediately. Replace with a real upload key before
+            // Prototype delivery: signed with the committed CI prototype
+            // key (see signingConfigs) so CI artifacts can sideload and
+            // update one another. Replace with a real upload key before
             // any Play Store distribution.
             signingConfig = signingConfigs.getByName("debug")
         }
