@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
         // captured report BEFORE anything else - non-Compose, so it works even
         // if the crash happens during first composition or native auto-load.
         showLastCrashIfAny()
+        ai.shosta.app.util.CrashReports.appendBreadcrumb(this, "activity onCreate: pre-Compose done, setContent")
         enableEdgeToEdge()
         setContent {
             ShostaTheme {
@@ -65,6 +66,7 @@ class MainActivity : ComponentActivity() {
                     chatVm = chatVm,
                     onPickFolder = { pickFolder.launch(null) },
                     onPickModelFile = { pickModelFile.launch(arrayOf("*/*")) },
+                    onLoadBrainNow = { modelVm.reloadModel() },
                 )
             }
         }

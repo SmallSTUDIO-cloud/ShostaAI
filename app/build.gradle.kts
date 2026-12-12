@@ -14,8 +14,8 @@ android {
         applicationId = "ai.shosta.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.1.0-proto4-crashguard"
+        versionCode = 3
+        versionName = "0.1.0-proto5-safemode"
 
         // ------------------------------------------------------------------
         // Both ARM ABIs are packaged into every APK/AAB. Android picks the

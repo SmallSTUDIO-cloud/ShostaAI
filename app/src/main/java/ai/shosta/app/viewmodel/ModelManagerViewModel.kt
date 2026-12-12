@@ -99,12 +99,17 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshOnStartup() = withContext(Dispatchers.IO) {
         try {
             val app = getApplication<Application>()
-            // Emergency diagnostic (002): NEVER auto-load the native model at
-            // startup when a crash report exists - otherwise every launch dies
-            // in the same place and the captured evidence is unreadable (the
-            // Compose layer never gets to show it). A normal load can still be
-            // triggered manually (setup dialog -> Find Existing AI Brain).
-            val crashGuard = CrashReports.hasAny(app)
+            // DIAGNOSTIC BUILD (002 safe-mode): NEVER auto-load the native
+            // model at startup - the build must boot to the UI so the crash
+            // evidence dialog can show and the load can be triggered on demand
+            // via the on-screen diagnostic button. Without this, every launch
+            // can die before any UI exists and zero evidence becomes visible.
+            val evidence = CrashReports.hasAny(app)
+            CrashReports.appendBreadcrumb(
+                app,
+                "refreshOnStartup: evidence=$evidence, auto-load SUPPRESSED (safe-mode diagnostic build)",
+            )
+            val crashGuard = true
             CrashReports.appendBreadcrumb(app, "refreshOnStartup: crashGuard=$crashGuard")
             val reg = repo.registeredModel()
             when {
@@ -112,7 +117,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(phase = ModelPhase.NotInstalled, registered = null, permissionLost = false)
                 }
                 crashGuard -> {
-                    CrashReports.appendBreadcrumb(app, "auto-load SKIPPED (crash report present)")
+                    CrashReports.appendBreadcrumb(app, "auto-load SKIPPED (safe-mode diagnostic build)")
                     _state.update {
                         it.copy(phase = ModelPhase.NotInstalled, registered = reg, permissionLost = false)
                     }
