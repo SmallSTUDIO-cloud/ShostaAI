@@ -3,6 +3,7 @@ package ai.shosta.app
 import android.app.Application
 import android.util.Log
 import ai.shosta.app.util.CrashReports
+import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
