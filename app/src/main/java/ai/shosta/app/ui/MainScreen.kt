@@ -367,7 +367,7 @@ private fun ModelGatePanel(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            "diagnostic build 0.1.0-proto7-crashui",
+            "diagnostic build 0.1.0-proto8-crashfix",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
             textAlign = TextAlign.Center,

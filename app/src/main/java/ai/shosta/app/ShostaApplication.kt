@@ -105,41 +105,50 @@ class ShostaApplication : Application() {
             return
         }
         val isMainThread = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
-        val shown = runCatching {
+        val presented = try {
             if (isMainThread) {
-                // executes inline; then park the main Looper so the dialog stays up
-                presentDialog(activity, report)
+                presentDialog(activity, report) // inline; we are on the main Looper
             } else {
                 activity.runOnUiThread { presentDialog(activity, report) }
+                Thread.sleep(300_000L) // background thread only: park it, main Looper stays live
             }
-            Thread.sleep(300_000L) // 5 min window to read the report; user taps "Close app" to exit
             true
-        }.getOrDefault(false)
+        } catch (t: Throwable) {
+            false
+        }
 
-        if (!shown && previous != null) {
-            previous.uncaughtException(thread, throwable)
+        if (!presented) {
+            if (previous != null) previous.uncaughtException(thread, throwable)
+            else Runtime.getRuntime().exit(10)
+            return
+        }
+        if (isMainThread) {
+            // Re-enter the message loop: renders and operates the dialog.
+            // The crashing message is already behind us in the unwind; the
+            // dialog's "Close app" button terminates the process via
+            // Runtime.exit. NEVER park the main Looper with sleep() - that
+            // freezes the splash and makes the dialog untappable.
+            android.os.Looper.loop()
         }
     }
 
     private fun presentDialog(activity: Activity, report: String) {
-        runCatching {
-            val scroll = android.widget.ScrollView(activity)
-            scroll.addView(android.widget.TextView(activity).apply {
-                text = report
-                setTextIsSelectable(true)
-                typeface = android.graphics.Typeface.MONOSPACE
-                textSize = 10f
-                setPadding(36, 24, 36, 24)
-            })
-            android.app.AlertDialog.Builder(activity)
-                .setTitle("Shosta AI crashed - report (proto7)")
-                .setView(scroll)
-                .setCancelable(false)
-                .setPositiveButton("Close app") { _, _ ->
-                    Runtime.getRuntime().exit(10)
-                }
-                .show()
-        }
+        val scroll = android.widget.ScrollView(activity)
+        scroll.addView(android.widget.TextView(activity).apply {
+            text = report
+            setTextIsSelectable(true)
+            typeface = android.graphics.Typeface.MONOSPACE
+            textSize = 10f
+            setPadding(36, 24, 36, 24)
+        })
+        android.app.AlertDialog.Builder(activity)
+            .setTitle("Shosta AI crashed - report (proto8)")
+            .setView(scroll)
+            .setCancelable(false)
+            .setPositiveButton("Close app") { _, _ ->
+                Runtime.getRuntime().exit(10)
+            }
+            .show()
     }
 
     private fun buildReport(thread: Thread, throwable: Throwable): String {
@@ -152,7 +161,7 @@ class ShostaApplication : Application() {
             append("time: ")
                 .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
                 .append('\n')
-            append("build: 0.1.0-proto7-crashui\n")
+            append("build: 0.1.0-proto8-crashfix\n")
             append("thread: ").append(thread.name).append('\n')
             append("exception: ").append(throwable.toString()).append("\n\n")
             append(stack)
