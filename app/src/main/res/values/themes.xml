@@ -3,4 +3,9 @@
     <style name="Theme.ShostaAI" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@android:color/white</item>
     </style>
+
+    <style name="Theme.ShostaAI.CrashReporter" parent="android:Theme.Material.Light.Dialog">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:dialogTheme">@style/Theme.ShostaAI.CrashReporter</item>
+    </style>
 </resources>

@@ -365,5 +365,12 @@ private fun ModelGatePanel(
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
             textAlign = TextAlign.Center,
         )
+        Spacer(Modifier.height(14.dp))
+        Text(
+            "diagnostic build 0.1.0-proto7-crashui",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            textAlign = TextAlign.Center,
+        )
     }
 }

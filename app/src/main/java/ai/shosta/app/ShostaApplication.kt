@@ -1,5 +1,6 @@
 package ai.shosta.app
 
+import android.app.Activity
 import android.app.Application
 import android.util.Log
 import ai.shosta.app.util.CrashReports
@@ -7,40 +8,59 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import android.content.Intent
+import android.os.Bundle
 
 /**
  * Shosta AI application entry point.
  *
- * Emergency diagnostic (Master Optimization 002 startup crash):
- * a default uncaught-exception handler is installed as early as possible.
- * It writes the exact Java/Kotlin crash report (thread + full stack trace)
- * to `files/crash-report.txt` before delegating to the system handler, so
- * the failing build can be diagnosed on a device that is not attached to a
- * debugger:
+ * Emergency diagnostic (Master Optimization 002 startup crash). Design rules:
  *
- *   adb shell run-as ai.shosta.app cat files/crash-report.txt
+ *  1. Evidence files: `files/crash-native.txt` (native signal handler in
+ *     libshosta_ai.so) and `files/crash-report.txt` (JVM uncaught handler,
+ *     below). Both survive process death.
+ *  2. At process start, if any evidence exists, we launch [CrashActivity]
+ *     (a plain framework Activity with a dialog theme, zero dependencies,
+ *     no Compose) to display it. This happens BEFORE any other activity and
+ *     covers every crash site that lives after Application.onCreate -
+ *     including crashes inside activity/theme/Compose setup that happen
+ *     before a normal dialog can be shown.
+ *  3. The JVM uncaught-exception handler shows the report in an AlertDialog
+ *     AT THE MOMENT OF THE CRASH (when an Activity exists), keeping the
+ *     process alive until the user dismisses it, instead of the report
+ *     vanishing into a crash-report.txt nobody can read.
  *
- * Native crashes (SIGSEGV / SIGABRT / SIGILL) are NOT catchable from the JVM;
- * those appear in `adb logcat -b crash` and in the system tombstones. The
- * presence of this handler does not change app behaviour in any other way -
- * the process still terminates exactly as before, and the system handler
- * still runs (logcat, tombstones, crash dialog) after the report is written.
+ * Native crashes (SIGSEGV/SIGILL/SIGABRT) never reach the JVM handler; they
+ * are covered by the native signal handler + rule 2 at the next launch.
  */
 class ShostaApplication : Application() {
+
+    @Volatile private var currentActivity: WeakReference<Activity>? = null
 
     override fun onCreate() {
         super.onCreate()
         CrashReports.appendBreadcrumb(this, "application onCreate: enter")
-        // DIAGNOSTIC BUILD (002): DO NOT load the native library here.
-        // Loading it in Application.onCreate (a) delayed the first window by
-        // seconds and (b) killed the process BEFORE any Activity was created,
-        // making it impossible to ever show the captured crash evidence.
-        // Native crash capture now happens inside the on-demand load path
-        // (LlamaEngine / ModelManagerViewModel.loadModel), after the lib is
-        // mapped - so the app always boots to UI in this build.
+
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                currentActivity = WeakReference(activity)
+            }
+            override fun onActivityResumed(activity: Activity) {
+                currentActivity = WeakReference(activity)
+            }
+            override fun onActivityDestroyed(activity: Activity) {
+                if (currentActivity?.get() === activity) currentActivity = null
+            }
+            override fun onActivityStarted(activity: Activity) {}
+            override fun onActivityPaused(activity: Activity) {}
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        })
+
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val report = buildReport(thread, throwable)
@@ -50,13 +70,76 @@ class ShostaApplication : Application() {
                 }
             }
             Log.e("ShostaCrash", report)
-            if (previous != null) {
-                previous.uncaughtException(thread, throwable)
-            } else {
-                Runtime.getRuntime().exit(10)
-            }
+            showCrashDialog(report, previous, thread, throwable)
         }
         CrashReports.appendBreadcrumb(this, "application onCreate: handlers installed")
+
+        if (CrashReports.hasAny(this)) {
+            CrashReports.appendBreadcrumb(this, "application onCreate: evidence found -> launching CrashActivity")
+            val intent = Intent(this, CrashActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { startActivity(intent) }
+                .onFailure {
+                    CrashReports.appendBreadcrumb(this, "CrashActivity launch FAILED: ${it.javaClass.simpleName}: ${it.message}")
+                }
+        }
+    }
+
+    /**
+     * Shows the report on screen right now, at the moment of the crash.
+     * The crashing thread is kept alive until the user taps "Close app"
+     * (main thread: the Looper is parked; background thread: it blocks).
+     * If no Activity is alive or the dialog fails, falls back to the
+     * previous behaviour: delegate to the platform handler (system crash
+     * popup) - but the report file is already written by then.
+     */
+    private fun showCrashDialog(
+        report: String,
+        previous: Thread.UncaughtExceptionHandler?,
+        thread: Thread,
+        throwable: Throwable,
+    ) {
+        val activity = currentActivity?.get()
+        if (activity == null) {
+            if (previous != null) previous.uncaughtException(thread, throwable) else Runtime.getRuntime().exit(10)
+            return
+        }
+        val isMainThread = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        val shown = runCatching {
+            if (isMainThread) {
+                // executes inline; then park the main Looper so the dialog stays up
+                presentDialog(activity, report)
+            } else {
+                activity.runOnUiThread { presentDialog(activity, report) }
+            }
+            Thread.sleep(300_000L) // 5 min window to read the report; user taps "Close app" to exit
+            true
+        }.getOrDefault(false)
+
+        if (!shown && previous != null) {
+            previous.uncaughtException(thread, throwable)
+        }
+    }
+
+    private fun presentDialog(activity: Activity, report: String) {
+        runCatching {
+            val scroll = android.widget.ScrollView(activity)
+            scroll.addView(android.widget.TextView(activity).apply {
+                text = report
+                setTextIsSelectable(true)
+                typeface = android.graphics.Typeface.MONOSPACE
+                textSize = 10f
+                setPadding(36, 24, 36, 24)
+            })
+            android.app.AlertDialog.Builder(activity)
+                .setTitle("Shosta AI crashed - report (proto7)")
+                .setView(scroll)
+                .setCancelable(false)
+                .setPositiveButton("Close app") { _, _ ->
+                    Runtime.getRuntime().exit(10)
+                }
+                .show()
+        }
     }
 
     private fun buildReport(thread: Thread, throwable: Throwable): String {
@@ -69,6 +152,7 @@ class ShostaApplication : Application() {
             append("time: ")
                 .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
                 .append('\n')
+            append("build: 0.1.0-proto7-crashui\n")
             append("thread: ").append(thread.name).append('\n')
             append("exception: ").append(throwable.toString()).append("\n\n")
             append(stack)

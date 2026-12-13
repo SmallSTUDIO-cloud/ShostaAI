@@ -24,28 +24,6 @@ class MainActivity : ComponentActivity() {
         }
 
     /** Single-file picker for "Find Existing AI Brain" (post-reinstall reuse). */
-    /** Diagnostic build: framework dialog with selectable crash report (pre-Compose). */
-    private fun showLastCrashIfAny() {
-        val ctx = this
-        val report = runCatching { CrashReports.lastCrash(ctx) }.getOrNull() ?: return
-        val scroll = android.widget.ScrollView(ctx).apply {
-            addView(android.widget.TextView(ctx).apply {
-                text = report
-                setTextIsSelectable(true)
-                typeface = android.graphics.Typeface.MONOSPACE
-                textSize = 11f
-                setPadding(28, 20, 28, 20)
-            })
-        }
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Last crash (diagnostic build)")
-            .setView(scroll)
-            .setPositiveButton("Close", null)
-            .setNegativeButton("Delete report") { _, _ -> CrashReports.deleteAll(ctx) }
-            .setCancelable(false)
-            .show()
-    }
-
     private val pickModelFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) modelVm.onModelFilePicked(uri)
@@ -53,11 +31,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Emergency diagnostic (002): if the previous run crashed, show the
-        // captured report BEFORE anything else - non-Compose, so it works even
-        // if the crash happens during first composition or native auto-load.
-        showLastCrashIfAny()
-        ai.shosta.app.util.CrashReports.appendBreadcrumb(this, "activity onCreate: pre-Compose done, setContent")
+        // Emergency diagnostic (002): crash-evidence display is handled by
+        // ShostaApplication (CrashActivity) at process start - see
+        // ShostaApplication.onCreate. Kept: breadcrumb for death-point bisection.
+        ai.shosta.app.util.CrashReports.appendBreadcrumb(this, "activity onCreate: setContent next")
         enableEdgeToEdge()
         setContent {
             ShostaTheme {
