@@ -289,6 +289,21 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                 nBatch = profile.recommendedNBatch,
                 enableThinking = s.enableThinking,
             )
+            // DIAGNOSTIC BUILD (002): map the native library + install the
+            // native crash handler HERE, at the on-demand load site - never
+            // at process start. If the death occurs during dlopen/static-init,
+            // the previous breadcrumb already pinpoints it; if it occurs
+            // during nativeLoadModel, the handler writes crash-native.txt
+            // with the signal, fault address and responsible library/offset.
+            CrashReports.appendBreadcrumb(app, "loadModel: installing crash capture + mapping lib (dlopen happens here)")
+            runCatching { LlamaEngine.initCrashCapture(java.io.File(app.filesDir, "crash-native.txt").absolutePath) }
+                .onFailure {
+                    CrashReports.appendBreadcrumb(
+                        app,
+                        "initCrashCapture FAILED: ${it.javaClass.simpleName}: ${it.message}",
+                    )
+                }
+            CrashReports.appendBreadcrumb(app, "loadModel: crash capture done, opening pfd")
             var pfd: ParcelFileDescriptor? = null
             try {
                 pfd = repo.openModelReadPfd(reg.uri)

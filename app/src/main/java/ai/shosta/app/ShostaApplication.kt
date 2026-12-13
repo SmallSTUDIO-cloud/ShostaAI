@@ -2,9 +2,7 @@ package ai.shosta.app
 
 import android.app.Application
 import android.util.Log
-import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.util.CrashReports
-import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.io.StringWriter
@@ -35,19 +33,13 @@ class ShostaApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReports.appendBreadcrumb(this, "application onCreate: enter")
-        // Emergency diagnostic (002): install the native crash capture before
-        // any model work so a native abort during auto-load leaves a readable
-        // file in filesDir (shown at the next launch). Best effort: if the
-        // library is missing or broken, startup robustness paths below handle it.
-        runCatching {
-            LlamaEngine.initCrashCapture(File(filesDir, "crash-native.txt").absolutePath)
-            CrashReports.appendBreadcrumb(this, "native crash capture installed (lib loaded)")
-        }.onFailure {
-            CrashReports.appendBreadcrumb(
-                this,
-                "initCrashCapture FAILED: ${it.javaClass.simpleName}: ${it.message}",
-            )
-        }
+        // DIAGNOSTIC BUILD (002): DO NOT load the native library here.
+        // Loading it in Application.onCreate (a) delayed the first window by
+        // seconds and (b) killed the process BEFORE any Activity was created,
+        // making it impossible to ever show the captured crash evidence.
+        // Native crash capture now happens inside the on-demand load path
+        // (LlamaEngine / ModelManagerViewModel.loadModel), after the lib is
+        // mapped - so the app always boots to UI in this build.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             val report = buildReport(thread, throwable)
