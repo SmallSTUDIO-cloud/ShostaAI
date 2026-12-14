@@ -314,7 +314,10 @@ device (§7 matrix extended with the new tests below).
    raw model output into the artifact; models routinely re-emit the tail.
    **Fix:** `ArtifactContinuation.stripOverlap()` drops the largest leading
    run of the continuation that matches the persisted anchor tail
-   (unit-tested, `ArtifactContinuationOverlapTest`).
+   (unit-tested, `ArtifactContinuationOverlapTest`). The same trim is applied
+   to non-artifact resumes' final displayed/archived text (the frozen KV
+   prefix deliberately keeps the model's raw bytes; only the visible,
+   persisted answer is de-duplicated).
 9. **WAL not enabled.** Streaming rewrites the assistant row every publish
    tick; the archive now runs in WAL mode with synchronous=NORMAL.
 10. **Threads ceiling 4→8 in Settings** (default unchanged at 4; for

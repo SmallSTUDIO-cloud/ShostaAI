@@ -686,10 +686,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         archiveUpdateText(aiDbId, builder.toString())
                         if (terminal) {
                             val stats = LlamaEngine.stats()
-                            val finalText = if (builder.isEmpty() && step.aborted) {
+                            var finalText = if (builder.isEmpty() && step.aborted) {
                                 "(stopped before any output)"
                             } else {
                                 builder.toString()
+                            }
+                            // Non-artifact resumes: the model frequently re-emits
+                            // the cut-off tail before continuing. Drop the exact
+                            // re-emitted prefix for the STORED/DISPLAYED text so
+                            // the archived and visible reply never duplicates it.
+                            if (resumeArtifactId == null && anchor.isNotEmpty() && finalText.isNotEmpty()) {
+                                val trimmed = ArtifactContinuation.stripOverlap(finalText, anchor)
+                                if (trimmed.isNotEmpty()) finalText = trimmed
                             }
                             archiveFinalize(aiDbId, finalText)
                             // Layer D: fold the continuation bytes into the SAME
