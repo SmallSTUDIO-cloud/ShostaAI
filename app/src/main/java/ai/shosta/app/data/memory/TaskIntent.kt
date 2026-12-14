@@ -27,7 +27,7 @@ object TaskIntent {
     )
 
     private val REQUEST_OPENER = Regex(
-        """(?i)^\s*(hi[, ]+)?(help\s+me|can|could|would)\s+(you|u)\b|^\s*i\s+(need|want|would\s+like)\b|^\s*please\b|^\s*(let's|lets)\b""",
+        """(?i)^\s*(hi[, ]+)?(help\s+me|help\s+please|please|let's|lets|i\s+need|i\s+want|i\s+would\s+like|can|could|would|may)(\s|$)""",
     )
 
     /** True when [text] looks like a request for work rather than chit-chat. */
