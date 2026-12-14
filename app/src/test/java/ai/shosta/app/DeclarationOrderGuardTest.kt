@@ -4,6 +4,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Regression guard for the 002 startup crash (fixed in proto9, commit d371a08,
@@ -34,11 +35,15 @@ class DeclarationOrderGuardTest {
         return candidates.firstOrNull { it.isFile }
     }
 
+    /** java.nio-based read: no kotlin.io stdlib extensions (unit-test compile surface). */
+    private fun readSource(file: File): String =
+        String(Files.readAllBytes(file.toPath()), Charsets.UTF_8)
+
     @Test
     fun deviceProfileLazyIsDeclaredBeforeSettings() {
         val file = findModelManagerSource()
             ?: fail("ModelManagerViewModel.kt not found from ${File(".").absolutePath} - cannot pin declaration order")
-        val src = file.readText()
+        val src = readSource(file)
 
         val deviceProfile = src.indexOf("private val deviceProfileLazy")
         val settings = src.indexOf("private val _settings")
@@ -61,7 +66,7 @@ class DeclarationOrderGuardTest {
     fun currentSettingsHasDefensiveFallbacks() {
         val file = findModelManagerSource()
             ?: fail("ModelManagerViewModel.kt not found")
-        val src = file.readText()
+        val src = readSource(file)
 
         // The defensive defaults (2048 ctx / 4 threads) keep <init> safe even if
         // device detection throws; removing them is how the crash class returns.
