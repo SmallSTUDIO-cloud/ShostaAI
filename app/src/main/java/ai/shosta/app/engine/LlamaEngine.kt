@@ -225,9 +225,10 @@ object LlamaEngine {
             }
         }
 
-    suspend fun clearContext() = mutex.withLock {
+    /** [reason] lands in the native KVTRACE log (plan-004: resets are never silent). */
+    suspend fun clearContext(reason: String = "user_clear") = mutex.withLock {
         withContext(Dispatchers.IO) {
-            if (handle != 0L) nativeClearContext(handle)
+            if (handle != 0L) nativeClearContext(handle, reason)
         }
     }
 
@@ -286,6 +287,22 @@ object LlamaEngine {
         )
     }
 
+    /**
+     * Plan 004 layer C: REAL n_ctx of the live inference context (0 when not
+     * loaded). Budget decisions must use this, never a cached UI setting.
+     */
+    fun contextSize(): Int {
+        val h = handle
+        return if (h == 0L) 0 else runCatching { nativeContextSize(h) }.getOrDefault(0)
+    }
+
+    /** Plan 004 layer C: exact token count of [text] under the model tokenizer (0 on failure). */
+    fun countTokens(text: String): Int {
+        val h = handle
+        if (h == 0L || text.isEmpty()) return 0
+        return runCatching { nativeCountTokens(h, text) }.getOrDefault(0)
+    }
+
     fun loadSeconds(): Double {
         val h = handle
         return if (h == 0L) 0.0 else nativeLoadSeconds(h)
@@ -309,7 +326,9 @@ object LlamaEngine {
     private external fun nativeGenerateBatch(handle: Long, doneOut: BooleanArray, abortedOut: BooleanArray, maxTokens: Int, maxMs: Long): String?
     private external fun nativeAbort(handle: Long)
     private external fun nativeSetThreads(handle: Long, nThreads: Int, nThreadsBatch: Int): Boolean
-    private external fun nativeClearContext(handle: Long)
+    private external fun nativeClearContext(handle: Long, reason: String)
+    private external fun nativeContextSize(handle: Long): Int
+    private external fun nativeCountTokens(handle: Long, text: String): Int
     private external fun nativeUnload(handle: Long)
     private external fun nativeMemoryInfo(handle: Long): String
     private external fun nativeSystemInfo(): String

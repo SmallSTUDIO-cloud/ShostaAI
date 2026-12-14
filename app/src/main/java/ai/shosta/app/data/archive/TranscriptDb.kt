@@ -259,6 +259,29 @@ class TranscriptDb private constructor(context: Context) :
         openAndReady().update("tasks", v, "id = ?", arrayOf(taskId.toString()))
     }
 
+    /** Id of the newest active task of [kind], or null. */
+    @Synchronized
+    fun findActiveTask(kind: String): Long? {
+        val cur = openAndReady().query(
+            "tasks", arrayOf("id"),
+            "kind = ? AND status = 'active'", arrayOf(kind),
+            null, null, "id DESC", "1",
+        )
+        cur.use { return if (it.moveToFirst()) it.getLong(0) else null }
+    }
+
+    /** Seal active tasks of [kind] (used by "clear conversation"). */
+    @Synchronized
+    fun sealActiveTasks(kind: String, status: String = "sealed"): Int {
+        val v = ContentValues().apply {
+            put("status", status)
+            put("updated_ms", System.currentTimeMillis())
+        }
+        return openAndReady().update(
+            "tasks", v, "kind = ? AND status = 'active'", arrayOf(kind),
+        )
+    }
+
     /** Stored (bytes_total, sha256_hex) of a finished artifact. */
     @Synchronized
     fun artifactSummary(artifactId: Long): Pair<Long, String?>? {

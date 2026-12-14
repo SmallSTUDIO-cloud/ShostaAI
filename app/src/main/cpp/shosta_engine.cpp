@@ -141,7 +141,6 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     progress_ = progress;
     abort_flag_.store(false);
     kv_dirty_ = false;
-    trimmed_ = false;
 
     static std::once_flag backend_once;
     std::call_once(backend_once, [] { llama_backend_init(); });
@@ -328,6 +327,7 @@ TurnResult Engine::start_turn(const std::vector<Message> &history, std::string *
 }
 
 TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow_trim, std::string *err) {
+    (void)allow_trim; // retained for ABI stability; the trim path is gone (plan-004 phase 3)
     auto fail = [&](const std::string &msg) {
         if (err) *err = msg;
         turn_active_ = false;
@@ -424,30 +424,15 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
                 (long long)kv_epoch_, history.size(), (int)toks.size(), (long long)to_prefill, k,
                 (long long)n_pos_, params_.n_ctx, (long long)stats_.template_ms, (long long)stats_.tokenize_ms);
     if (n_pos_ + to_prefill + 8 > (int64_t)params_.n_ctx) {
-        if (!allow_trim) {
-            return fail("message is too long for the " + std::to_string(params_.n_ctx)
-                        + "-token context window");
-        }
-        // Auto-trim: keep only the newest user message so the user never
-        // loses what they just typed.
-        SHOSTA_LOGW("KVTRACE context-overflow: epoch=%lld rendered_tokens=%lld n_ctx=%d - trimming to latest user message",
+        // Plan 004 phase 3: the destructive "keep only the latest user message"
+        // fallback is REMOVED. Compaction is the Kotlin assembler's job
+        // (budget + Layer-C working memory); here we fail loudly with a
+        // machine-readable CONTEXT_OVERFLOW code, and the caller compacts and
+        // retries ONCE (or reports the real limit to the user).
+        SHOSTA_LOGW("KVTRACE context-overflow: epoch=%lld rendered_tokens=%lld n_ctx=%d - returning CONTEXT_OVERFLOW (no silent trim)",
                     (long long)kv_epoch_, (long long)(n_pos_ + to_prefill), params_.n_ctx);
-        reset_kv_state("context_overflow");
-
-        std::vector<Message> trimmed_hist;
-        for (auto it = history.rbegin(); it != history.rend(); ++it) {
-            if (it->role == "user") {
-                trimmed_hist.push_back(*it);
-                break;
-            }
-        }
-        if (trimmed_hist.empty()) return fail("cannot trim conversation (no user message found)");
-        TurnResult r = do_start_turn(trimmed_hist, /*allow_trim=*/false, err);
-        if (r == TurnResult::OK) {
-            trimmed_ = true;
-            return TurnResult::OK_TRIMMED;
-        }
-        return r;
+        return fail("CONTEXT_OVERFLOW: prompt needs " + std::to_string(n_pos_ + to_prefill)
+                    + " tokens but the " + std::to_string(params_.n_ctx) + "-token context window is full");
     }
 
     pending_ = std::move(toks);
@@ -790,6 +775,13 @@ MemoryInfo Engine::memory_info() const {
     }
     (void)page_kb;
     return mi;
+}
+
+int32_t Engine::count_tokens(const std::string &text) const {
+    if (!vocab_ || text.empty()) return 0;
+    const int32_t n = -llama_tokenize(vocab_, text.data(), (int32_t)text.size(),
+                                      nullptr, 0, /*add_special=*/false, /*parse_special=*/true);
+    return n > 0 ? n : 0;
 }
 
 std::string Engine::system_info() const {

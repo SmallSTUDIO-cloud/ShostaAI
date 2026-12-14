@@ -299,8 +299,35 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeSetThreads(JNIEnv *, jobject, jlong 
 }
 
 JNIEXPORT void JNICALL
-Java_ai_shosta_app_engine_LlamaEngine_nativeClearContext(JNIEnv *, jobject, jlong handle) {
-    if (eng(handle)) eng(handle)->clear_context();
+Java_ai_shosta_app_engine_LlamaEngine_nativeClearContext(JNIEnv *env, jobject, jlong handle, jstring jreason) {
+    std::string reason = "user_clear";
+    if (jreason) {
+        const char *r = env->GetStringUTFChars(jreason, nullptr);
+        const jsize rlen = env->GetStringUTFLength(jreason);
+        if (r) {
+            reason = shosta::utf8::mutf8_to_utf8(r, (size_t)rlen);
+            env->ReleaseStringUTFChars(jreason, r);
+        }
+    }
+    if (eng(handle)) eng(handle)->clear_context(reason.c_str());
+}
+
+JNIEXPORT jint JNICALL
+Java_ai_shosta_app_engine_LlamaEngine_nativeContextSize(JNIEnv *, jobject, jlong handle) {
+    return eng(handle) ? (jint)eng(handle)->context_size() : 0;
+}
+
+JNIEXPORT jint JNICALL
+Java_ai_shosta_app_engine_LlamaEngine_nativeCountTokens(JNIEnv *env, jobject, jlong handle, jstring jtext) {
+    if (!eng(handle) || !jtext) return 0;
+    const char *raw = env->GetStringUTFChars(jtext, nullptr);
+    const jsize tlen = env->GetStringUTFLength(jtext);
+    if (!raw) return 0;
+    // Same MUTF-8 -> UTF-8 conversion as the history path: the tokenizer
+    // counts the same bytes the prefill will process.
+    const std::string utf8 = shosta::utf8::mutf8_to_utf8(raw, (size_t)tlen);
+    env->ReleaseStringUTFChars(jtext, raw);
+    return (jint)eng(handle)->count_tokens(utf8);
 }
 
 JNIEXPORT void JNICALL

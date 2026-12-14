@@ -92,7 +92,7 @@ struct GenerationStats {
 // Result codes for start_turn().
 enum class TurnResult : int {
     OK       = 0,
-    OK_TRIMMED = 1,   // context was full; older history was dropped
+    OK_TRIMMED = 1,   // RESERVED (plan-004): the trim path was removed; never returned
     ERROR    = -1,
 };
 
@@ -116,7 +116,9 @@ public:
 
     // Renders `history` (which must end with the new user message) through
     // the model's chat template and queues the incremental tokens for
-    // prefill. Returns OK_TRIMMED when the conversation had to be trimmed.
+    // prefill. On context overflow returns TurnResult::ERROR with an
+    // err string starting "CONTEXT_OVERFLOW" (plan-004: never trims silently;
+    // prompt compaction is the assembler's job).
     TurnResult start_turn(const std::vector<Message> &history, std::string *err);
 
     // Advances generation by one step. On each call it decodes any pending
@@ -152,6 +154,15 @@ public:
 
     // Frees KV + recurrent state; next start_turn() re-prefills from scratch.
     void clear_context(const char *reason = "user_clear");
+
+    // Tokenize [text] exactly as the chat template tokenizer would (no
+    // special tokens added). Plan 004 layer C: REAL token counts for budget
+    // decisions instead of character estimates. Returns 0 on any failure.
+    int32_t count_tokens(const std::string &text) const;
+
+    // The REAL n_ctx of the live inference context (what token budgets must
+    // respect). 0 when no context is loaded.
+    int context_size() const { return ctx_ ? params_.n_ctx : 0; }
 
     // Releases every native resource (model, context, fds).
     void unload();
@@ -209,7 +220,6 @@ private:
     bool   just_sampled_ = false;        // token sampled last call, awaiting decode
     int32_t just_sampled_tok_ = -1;
     bool   turn_active_  = false;
-    bool   trimmed_      = false;
     // True when KV content may not match state_tokens_ (abort/fatal decode);
     // forces a full state reset on the next start_turn().
     bool   kv_dirty_     = false;

@@ -1,6 +1,10 @@
 package ai.shosta.app.chat
 
 import ai.shosta.app.data.archive.TranscriptDb
+import ai.shosta.app.data.memory.PromptAssembler
+import ai.shosta.app.data.memory.PromptTooLongException
+import ai.shosta.app.data.memory.WorkingMemory
+import ai.shosta.app.data.memory.WorkingMemoryStore
 import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.engine.ShostaEngineException
 import android.app.Application
@@ -42,6 +46,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // Plan 004 layer A: durable transcript archive (SQLite, never deleted).
     private val archive by lazy { TranscriptDb.get(app) }
+
+    // Plan 004 layer C: compact persistent working memory (SQLite task_state).
+    private val memoryStore by lazy { WorkingMemoryStore(archive) }
+    private var memoryTaskId: Long? = null
+    private var memory: WorkingMemory = WorkingMemory()
 
     /** Persist one message; returns its durable archive id (or a fresh UI-only id on failure). */
     private suspend fun archiveInsert(role: Role, text: String, finalized: Boolean): Long =
@@ -163,13 +172,63 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var firstTokenObservedMs = -1L
             val startMs = SystemClock.uptimeMillis()
             try {
-                // history includes the fresh user message (appended above)
-                val history = modelHistory()
-                val turn = withContext(Dispatchers.IO) { LlamaEngine.startTurn(history) }
-                if (turn.trimmed) {
+                // Layer C: fold the deterministic working-memory updates in,
+                // then assemble the REAL prompt (native-tokenizer budgets).
+                if (memoryTaskId == null) {
+                    val (id, mem) = withContext(Dispatchers.IO) { memoryStore.loadOrCreateChatTask() }
+                    memoryTaskId = id
+                    memory = mem
+                }
+                memory = memory
+                    .withGoalIfEmpty(text)
+                    .withConstraintsFrom(text)
+                    .withDecisionFrom(text)
+
+                val rawHistory = modelHistory()
+                val nCtx = LlamaEngine.contextSize().let { if (it > 0) it else 2048 }
+                val assembler = PromptAssembler({ t -> LlamaEngine.countTokens(t) }, nCtx)
+
+                fun assembleOnce(multiplier: Float) =
+                    assembler.assemble(memory, rawHistory, reserveMultiplier = multiplier)
+
+                var assembly = try {
+                    assembleOnce(1f)
+                } catch (e: PromptTooLongException) {
+                    archiveFinalize(aiDbId, "(prompt exceeded the context window)")
+                    appendNote(Role.ERROR,
+                        "That message alone exceeds the $nCtx-token context window. " +
+                            "Shorten it, or raise the context length in Settings.")
+                    _generating.value = false
+                    return@launch
+                }
+
+                if (assembly.needsKvReset) {
+                    withContext(Dispatchers.IO) { LlamaEngine.clearContext("prompt_compaction") }
+                }
+                memory = assembly.memory
+                withContext(Dispatchers.IO) { memoryTaskId?.let { memoryStore.save(it, memory) } }
+                if (assembly.droppedMessages > 0) {
                     appendNote(Role.INFO,
-                        "Context limit reached - older messages were removed to make room. " +
-                            "Send \"continue\" to keep the answer going (reuses the cached context).")
+                        "Prompt compacted: ${assembly.droppedMessages} older turn(s) kept in the " +
+                            "local archive but omitted; the working-memory block carries the task.")
+                }
+
+                try {
+                    withContext(Dispatchers.IO) { LlamaEngine.startTurn(assembly.messages) }
+                } catch (e: ShostaEngineException) {
+                    if (e.message?.contains("CONTEXT_OVERFLOW") == true) {
+                        // One honest retry with double the output reserve before giving up.
+                        Log.w("ShostaUI", "CONTEXT_OVERFLOW on first attempt; retrying with 2x reserve")
+                        assembly = assembleOnce(2f)
+                        // Always start the retry from clean KV (the failed turn
+                        // may have partially prefilled).
+                        withContext(Dispatchers.IO) { LlamaEngine.clearContext("prompt_compaction") }
+                        memory = assembly.memory
+                        withContext(Dispatchers.IO) { memoryTaskId?.let { memoryStore.save(it, memory) } }
+                        withContext(Dispatchers.IO) { LlamaEngine.startTurn(assembly.messages) }
+                    } else {
+                        throw e
+                    }
                 }
 
                 while (isActive) {
@@ -303,15 +362,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    LlamaEngine.clearContext()
+                    LlamaEngine.clearContext("user_clear")
                     // Layer A: clearing the view must not destroy the archive.
                     // Seal the live rows into history; drop nothing.
                     runCatching { archive.sealLiveSession() }
                         .onFailure { Log.e("ShostaArchive", "sealLiveSession failed", it) }
+                    // Layer C: end the chat task; a fresh memory starts next send.
+                    runCatching { memoryStore.sealChatTasks() }
+                        .onFailure { Log.e("ShostaArchive", "sealChatTasks failed", it) }
                 }
             } finally {
                 _messages.value = emptyList()
                 _generating.value = false
+                memory = WorkingMemory()
+                memoryTaskId = null
                 appendNote(Role.INFO, "Conversation cleared.")
                 onCleared()
             }
