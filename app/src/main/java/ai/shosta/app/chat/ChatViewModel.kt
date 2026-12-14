@@ -1,5 +1,6 @@
 package ai.shosta.app.chat
 
+import ai.shosta.app.data.archive.TranscriptDb
 import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.engine.ShostaEngineException
 import android.app.Application
@@ -39,6 +40,41 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     private val idSeq = AtomicLong(0)
 
+    // Plan 004 layer A: durable transcript archive (SQLite, never deleted).
+    private val archive by lazy { TranscriptDb.get(app) }
+
+    /** Persist one message; returns its durable archive id (or a fresh UI-only id on failure). */
+    private suspend fun archiveInsert(role: Role, text: String, finalized: Boolean): Long =
+        withContext(Dispatchers.IO) {
+            runCatching { archive.insertMessage(role.name, text, finalized) }
+                .onFailure { Log.e("ShostaArchive", "insert failed role=$role", it) }
+                .getOrElse { -1L }
+        }
+
+    private suspend fun archiveUpdateText(id: Long, text: String) {
+        if (id < 0) return
+        withContext(Dispatchers.IO) {
+            runCatching { archive.updateMessageText(id, text) }
+                .onFailure { Log.e("ShostaArchive", "update failed id=$id", it) }
+        }
+    }
+
+    private suspend fun archiveFinalize(id: Long, text: String) {
+        if (id < 0) return
+        withContext(Dispatchers.IO) {
+            runCatching { archive.finalizeMessage(id, text) }
+                .onFailure { Log.e("ShostaArchive", "finalize failed id=$id", it) }
+        }
+    }
+
+    /** Append an INFO/ERROR note both to the UI and to the archive. */
+    private suspend fun appendNote(role: Role, text: String): ChatMessage {
+        val id = archiveInsert(role, text, finalized = true)
+        val msg = ChatMessage(if (id >= 0) id else idSeq.incrementAndGet(), role, text)
+        append(msg)
+        return msg
+    }
+
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
     val messages: StateFlow<List<ChatMessage>> = _messages.asStateFlow()
 
@@ -59,6 +95,42 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    init {
+        // Plan 004 layer A: restore the live (unsealed) transcript exactly as
+        // it was left - including any interrupted streaming response. Runs
+        // before any user interaction; cheap (single ordered scan).
+        viewModelScope.launch(Dispatchers.IO) {
+            val restored = runCatching {
+                val interrupted = archive.sealInterruptedStreams()
+                archive.loadLiveMessages() to interrupted
+            }.getOrElse { e ->
+                Log.e("ShostaArchive", "restore failed", e)
+                return@launch
+            }
+            val (rows, interrupted) = restored
+            if (rows.isEmpty() && interrupted == 0) return@launch
+            var maxId = 0L
+            val msgs = rows.mapNotNull { row ->
+                val role = runCatching { Role.valueOf(row.role) }.getOrNull() ?: return@mapNotNull null
+                maxId = maxOf(maxId, row.id)
+                ChatMessage(id = row.id, role = role, text = row.text)
+            }
+            if (msgs.isNotEmpty()) {
+                // Merge (not replace): the user may have already sent something
+                // while restore was in flight. Union by id, ordered by id.
+                val merged = (msgs + _messages.value).associateBy { it.id }.values.sortedBy { it.id }
+                _messages.value = merged
+                maxId = merged.maxOf { it.id }
+            }
+            if (maxId > 0) idSeq.set(maxOf(idSeq.get(), maxId))
+            if (interrupted > 0) {
+                append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
+                    "Restored $interrupted interrupted response(s) from the local archive."))
+            }
+            Log.i("ShostaArchive", "restored ${msgs.size} messages (interrupted=$interrupted)")
+        }
+    }
+
     private fun modelHistory(): List<Pair<String, String>> =
         _messages.value
             .filter { it.role == Role.USER || (it.role == Role.ASSISTANT && !it.streaming) }
@@ -73,12 +145,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (text.isEmpty() || _generating.value) return
         if (!LlamaEngine.isModelLoaded) return
 
-        append(ChatMessage(idSeq.incrementAndGet(), Role.USER, text))
-        val aiId = idSeq.incrementAndGet()
-        append(ChatMessage(aiId, Role.ASSISTANT, "", streaming = true))
         _generating.value = true
 
         generationJob = viewModelScope.launch(Dispatchers.Default) {
+            // Plan 004 layer A: persist the user message immediately, then
+            // persist the assistant placeholder (unfinalized) so an interrupted
+            // stream is recoverable from the archive after a crash.
+            val userDbId = archiveInsert(Role.USER, text, finalized = true)
+            val aiDbId = archiveInsert(Role.ASSISTANT, "", finalized = false)
+            val aiId = if (aiDbId >= 0) aiDbId else idSeq.incrementAndGet()
+            append(ChatMessage(if (userDbId >= 0) userDbId else idSeq.incrementAndGet(), Role.USER, text))
+            append(ChatMessage(aiId, Role.ASSISTANT, "", streaming = true))
             val builder = StringBuilder()
             var lastPublishMs = 0L
             var publishes = 0
@@ -90,9 +167,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val history = modelHistory()
                 val turn = withContext(Dispatchers.IO) { LlamaEngine.startTurn(history) }
                 if (turn.trimmed) {
-                    append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
+                    appendNote(Role.INFO,
                         "Context limit reached - older messages were removed to make room. " +
-                            "Send \"continue\" to keep the answer going (reuses the cached context)."))
+                            "Send \"continue\" to keep the answer going (reuses the cached context).")
                 }
 
                 while (isActive) {
@@ -121,6 +198,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         lastPublishMs = nowMs
                         publishes++
                         if (firstTextMs < 0 && builder.isNotEmpty()) firstTextMs = nowMs - startMs
+                        archiveUpdateText(aiDbId, builder.toString())
                         if (terminal) {
                             val stats = LlamaEngine.stats()
                             val statsLine = buildString {
@@ -141,13 +219,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                                 if (stats.kvPositions > 0) append(" · ctx ${stats.kvPositions}")
                             }.ifBlank { null }
 
+                            val finalTextForArchive = if (builder.isEmpty() && step.aborted) {
+                                "(stopped before any output)"
+                            } else {
+                                builder.toString()
+                            }
+                            archiveFinalize(aiDbId, finalTextForArchive)
                             updateLast { msg ->
-                                val finalText = if (builder.isEmpty() && step.aborted) {
-                                    "(stopped before any output)"
-                                } else {
-                                    builder.toString()
-                                }
-                                msg.copy(text = finalText, streaming = false, statsLine = statsLine)
+                                msg.copy(text = finalTextForArchive, streaming = false, statsLine = statsLine)
                             }
                         } else {
                             val snapshot = builder.toString()
@@ -155,15 +234,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                         if (step.aborted) {
-                            append(ChatMessage(idSeq.incrementAndGet(), Role.INFO, "Generation stopped."))
+                            appendNote(Role.INFO, "Generation stopped.")
                             break
                         }
                         if (step.done) {
                             val finalStats = LlamaEngine.stats()
                             if (finalStats.contextExhausted) {
-                                append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
+                                appendNote(Role.INFO,
                                     "Context window full (${finalStats.kvPositions} tokens) - the response was preserved. " +
-                                        "Start a new chat, raise the context length in Settings, or send \"continue\"."))
+                                        "Start a new chat, raise the context length in Settings, or send \"continue\".")
                             }
                             break
                         }
@@ -182,26 +261,28 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // role, Markdown rendering intact) and surface the failure
                 // as a separate note instead of replacing the message.
                 val kept = builder.toString()
+                val finalText = if (kept.isNotEmpty()) kept else message
+                archiveFinalize(aiDbId, finalText)
                 updateLast { msg ->
                     if (kept.isNotEmpty()) msg.copy(text = kept, streaming = false)
                     else msg.copy(text = message, streaming = false, role = Role.ERROR)
                 }
                 if (kept.isNotEmpty()) {
-                    append(ChatMessage(idSeq.incrementAndGet(), Role.ERROR,
-                        "Generation failed partway: $message"))
+                    appendNote(Role.ERROR, "Generation failed partway: $message")
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 val message = e.message ?: "unexpected error"
                 val kept = builder.toString()
+                val finalText = if (kept.isNotEmpty()) kept else message
+                archiveFinalize(aiDbId, finalText)
                 updateLast { msg ->
                     if (kept.isNotEmpty()) msg.copy(text = kept, streaming = false)
                     else msg.copy(text = message, streaming = false, role = Role.ERROR)
                 }
                 if (kept.isNotEmpty()) {
-                    append(ChatMessage(idSeq.incrementAndGet(), Role.ERROR,
-                        "Generation failed partway: $message"))
+                    appendNote(Role.ERROR, "Generation failed partway: $message")
                 }
             } finally {
                 _generating.value = false
@@ -221,11 +302,17 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         LlamaEngine.abort()
         viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { LlamaEngine.clearContext() }
+                withContext(Dispatchers.IO) {
+                    LlamaEngine.clearContext()
+                    // Layer A: clearing the view must not destroy the archive.
+                    // Seal the live rows into history; drop nothing.
+                    runCatching { archive.sealLiveSession() }
+                        .onFailure { Log.e("ShostaArchive", "sealLiveSession failed", it) }
+                }
             } finally {
                 _messages.value = emptyList()
                 _generating.value = false
-                append(ChatMessage(idSeq.incrementAndGet(), Role.INFO, "Conversation cleared."))
+                appendNote(Role.INFO, "Conversation cleared.")
                 onCleared()
             }
         }

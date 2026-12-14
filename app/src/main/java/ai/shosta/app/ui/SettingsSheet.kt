@@ -70,6 +70,7 @@ fun SettingsSheet(
                 appendLine("Temperature: ${vm.temperatureText()}")
                 appendLine("Battery: ${vm.batteryText()}")
                 appendLine("CPU: ${vm.cpuText()}")
+                appendLine(vm.archiveText())
             } else {
                 appendLine("No model resident in memory.")
             }

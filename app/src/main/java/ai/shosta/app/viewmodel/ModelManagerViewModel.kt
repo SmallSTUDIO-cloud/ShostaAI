@@ -493,6 +493,12 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun archiveText(): String =
+        runCatching {
+            val (live, sealed) = ai.shosta.app.data.archive.TranscriptDb.get(getApplication()).countsForReport()
+            "Archive (shosta_archive.db): $live live + $sealed sealed messages - sealed rows are kept, never deleted"
+        }.getOrElse { "Archive unavailable: ${it.message ?: it.javaClass.simpleName}" }
+
     fun systemInfoText(): String =
         runCatching { LlamaEngine.systemInfo() }
             .getOrElse { "engine info unavailable: ${it.message ?: it.javaClass.simpleName}" }
