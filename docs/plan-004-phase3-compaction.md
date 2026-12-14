@@ -88,5 +88,7 @@ numbers on the bench will confirm.
   deterministic update extraction) + all prior suites.
 - NOT yet verified on device: multi-turn quality, memory usefulness, compaction behavior
   at 75%/2048 ctx. Requires M02s runs (see Phase 1 benchmark protocol).
-- NOT yet wired: artifact-aware memory on long outputs (Phase 4), Continue as an explicit
-  `continueTask()` resume path (Phase 4), UI for archive browsing (out of scope).
+- Wired since phase 4: artifact-aware memory on long outputs (Layer D code-artifact
+  capture during streaming) and the explicit `continueTask()` resume path with a
+  byte-exact cut-off anchor (docs/plan-004-phase4-artifacts-resume.md).
+- NOT yet built: UI for browsing the archive/artifacts (out of scope).

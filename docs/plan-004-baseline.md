@@ -46,11 +46,18 @@ to `nCtx = 2048`, `nThreads = 4` via `runCatching`. Phase 0 adds
 7. Performance optimization — only measured, honest M02s A/B
 8. Release candidate + full evidence package
 
+## CI status of this branch (updated 2026-12-14)
+
+Phases 0–4: CI green at run `49271311473` (f21a18d, 6/6).
+Phase 5 (math) and phase 6 (copy instrumentation) were pushed afterwards and carry their
+own runs (see `gh run list`). Device-level M02s verification remains open for every
+phase (no “fixed” claims without it).
+
 ## Known pre-existing defects confirmed at 2e96a2e (to be fixed in their phases)
 
 - **§1.2 destructive trim** — `shosta_engine.cpp` `do_start_turn`: on context overflow the native layer clears the whole KV cache and keeps only the latest user message (`OK_TRIMMED`). Violates Layers A/B/C. → Phase 3/4.
 - **§1.3 TTFT misreported** — `t_turn_start_us_` is set *after* chat-template application, tokenization and the first prefill slice, so native `first_token_ms` excludes template/tokenize time. Plan requires send→first-visible-char TTFT. → Phase 1.
 - **§1.4 math `$2$`** — paired `$...$` only converted when the body matches `MATH_INDICATORS`; `$2$` renders literally. → Phase 5 (fixed on this branch: heuristic math-body detection + `\(...\)`, `\[...\]`, `$$...$$` display math; CI wired in the fast gate).
-- **Copy buttons "later ones fail"** — root cause not yet identified; visual inspection forbidden as evidence; reproduce via Compose UI tests + instrumentation. → Phase 6.
+- **Copy buttons "later ones fail"** — root cause still NOT identified on device; Phase 6 landed instrumentation + fail-visible feedback + the M02s reproduction protocol (docs/plan-004-phase6-copy.md); no root-cause fix claimed. → Phase 6 (instrumented).
 - **No KV-reuse proof** — `llama_memory_seq_rm` prefix path exists (`common_prefix_len`), but there are no token-count/prefix-invariant logs asserting reuse vs full re-prefill. → Phase 1.
 - **State layers absent** — no Room/SQLite transcript archive; no working memory; no artifact state; DataStore unsuitable for growing messages. → Phases 2–4.

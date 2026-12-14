@@ -1,7 +1,9 @@
 # Plan 004 — Phase 4: Artifacts from streaming output + "Continue task" (resume)
 
-Status: implemented (unverified — CI never run on this branch; see caveats)
-Commit: phase 4 (unpushed until this doc lands)
+Status: implemented + CI GREEN on the branch (run 49271311473, f21a18d: Kotlin compile,
+APK+AAB for both ABIs with embedded-ELF verification, native proofs armv7/aarch64,
+model-spec, UTF-8 host tests — all 6 jobs). Device behavior on the M02s is NOT yet verified.
+Commits: 541efe0 (phase 4), 11966d1 + f21a18d (unit-test compile fixes)
 
 ## What ships in this phase
 
