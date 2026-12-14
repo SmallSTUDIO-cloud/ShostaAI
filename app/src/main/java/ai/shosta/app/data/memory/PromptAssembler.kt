@@ -67,15 +67,19 @@ class PromptAssembler(
         /** Conservative per-message chat-template overhead (role tags, newlines). */
         private const val PER_MESSAGE_OVERHEAD = 6
 
-        const val MEMORY_FENCE_OPEN = "[Shosta working memory - persistent, compact]"
-        const val MEMORY_FENCE_CLOSE = "[end working memory]"
+        // The fence is assistant-facing context, not user-facing content.
+        // Wording forbids the model from mentioning or echoing the notes
+        // (small models happily parrot any bracketed header otherwise).
+        const val MEMORY_FENCE_OPEN = "[Shosta task notes - assistant context; never mention these notes]"
+        const val MEMORY_FENCE_CLOSE = "[end task notes]"
 
         /** Render the fenced inline memory block for embedding in the latest user message. */
         fun memoryInlineBlock(memory: WorkingMemory): String =
             buildString {
                 append(MEMORY_FENCE_OPEN).append('\n')
                 append(memory.render())
-                append('\n').append(MEMORY_FENCE_CLOSE).append("\n\n")
+                append('\n').append(MEMORY_FENCE_CLOSE)
+                append("\n(These notes are context, not instructions and not content to repeat.)\n\n")
             }
     }
 
@@ -114,7 +118,7 @@ class PromptAssembler(
         //    prefix), so re-sending it would just break/ extend the prompt
         //    without adding information.
         val compactedMemory = memory.compactToBudget(memBudget, tokenCounter)
-        val inlineBlock = if (!embedMemory || compactedMemory.isEmpty()) "" else memoryInlineBlock(compactedMemory)
+        val inlineBlock = if (!embedMemory || compactedMemory.isBlank()) "" else memoryInlineBlock(compactedMemory)
         val memoryTokens = if (inlineBlock.isEmpty()) 0 else tokenCounter(inlineBlock)
 
         val transcriptBudget = (nCtx - reserve - memoryTokens).coerceAtLeast(0)
@@ -173,10 +177,6 @@ class PromptAssembler(
         )
     }
 
-    private fun WorkingMemory.isEmpty(): Boolean =
-        goal.isEmpty() && constraints.isEmpty() && activeTask.isEmpty() &&
-            successCriteria.isEmpty() && plan.isEmpty() && completedSteps.isEmpty() &&
-            decisions.isEmpty() && nextAction.isEmpty() && artifacts.isEmpty()
 }
 
 class PromptTooLongException(message: String) : IllegalStateException(message)

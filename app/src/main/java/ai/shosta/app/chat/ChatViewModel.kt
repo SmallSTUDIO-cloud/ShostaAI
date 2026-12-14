@@ -6,8 +6,10 @@ import ai.shosta.app.data.archive.CodeBlockTracker
 import ai.shosta.app.data.archive.TranscriptDb
 import ai.shosta.app.data.memory.PromptAssembler
 import ai.shosta.app.data.memory.PromptTooLongException
+import ai.shosta.app.data.memory.TaskIntent
 import ai.shosta.app.data.memory.WorkingMemory
 import ai.shosta.app.data.memory.WorkingMemoryStore
+import ai.shosta.app.service.GenerationService
 import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.engine.ShostaEngineException
 import android.app.Application
@@ -108,6 +110,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Working-memory fingerprint; the inline block is re-sent only when this changes. */
     private fun memoryFingerprint(m: WorkingMemory): String = m.render()
+
+    /**
+     * True when a persisted task was re-attached at cold start and the user
+     * has not yet sent a task-intent message this session. While true the
+     * inline working-memory block is NOT embedded: a casual "hello" after an
+     * app restart must get a natural greeting, not a task briefing. Cleared
+     * automatically by the first task-intent message or an explicit Continue.
+     */
+    private var reattachSuppressed = false
 
     /** Plan 004 phase 4: DB-derived hint that an artifact is still open (cold-start safe). */
     @Volatile
@@ -217,6 +228,40 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Merge live (unsealed) transcript rows into the visible list. Shared by
+     * the cold-start restore and the manual "Restore previous chat" action.
+     * Union by id, ordered by id; never duplicates an existing message.
+     */
+    private fun mergeLiveRows(rows: List<TranscriptDb.StoredMessage>) {
+        if (rows.isEmpty()) return
+        var maxId = 0L
+        val msgs = rows.mapNotNull { row ->
+            val role = runCatching { Role.valueOf(row.role) }.getOrNull() ?: return@mapNotNull null
+            maxId = maxOf(maxId, row.id)
+            ChatMessage(id = row.id, role = role, text = row.text)
+        }
+        if (msgs.isEmpty()) return
+        val merged = (msgs + _messages.value).associateBy { it.id }.values.sortedBy { it.id }
+        _messages.value = merged
+        maxId = merged.maxOf { it.id }
+        if (maxId > 0) idSeq.set(maxOf(idSeq.get(), maxId))
+    }
+
+    /**
+     * Rebuild the model-visible frozen prefix from the CURRENT visible
+     * transcript (USER/ASSISTANT only). Required after any path that merges
+     * archived rows into _messages: the native engine otherwise sees only the
+     * pre-restore prefix and the "restored" chat is visible to the user but
+     * amnesiac to the model - the exact conversation-regression symptom.
+     */
+    private fun rebuildPrefixFromTranscript() {
+        promptPrefix = _messages.value
+            .filter { it.role == Role.USER || it.role == Role.ASSISTANT }
+            .map { (if (it.role == Role.USER) "user" else "assistant") to it.text }
+        lastEmbeddedMemoryFingerprint = null
+    }
+
     init {
         // Plan 004 layer A: restore the live (unsealed) transcript exactly as
         // it was left - including any interrupted streaming response. Runs
@@ -230,21 +275,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val (rows, interrupted) = restored
-            if (rows.isEmpty() && interrupted == 0) return@launch
-            var maxId = 0L
-            val msgs = rows.mapNotNull { row ->
-                val role = runCatching { Role.valueOf(row.role) }.getOrNull() ?: return@mapNotNull null
-                maxId = maxOf(maxId, row.id)
-                ChatMessage(id = row.id, role = role, text = row.text)
+            mergeLiveRows(rows)
+            if (rows.isNotEmpty()) {
+                // The model gets the restored conversation back too - not just
+                // the UI (the native KV in a fresh process is empty, so the
+                // rebuilt prefix re-prefills once, which is correct).
+                rebuildPrefixFromTranscript()
             }
-            if (msgs.isNotEmpty()) {
-                // Merge (not replace): the user may have already sent something
-                // while restore was in flight. Union by id, ordered by id.
-                val merged = (msgs + _messages.value).associateBy { it.id }.values.sortedBy { it.id }
-                _messages.value = merged
-                maxId = merged.maxOf { it.id }
-            }
-            if (maxId > 0) idSeq.set(maxOf(idSeq.get(), maxId))
             if (interrupted > 0) {
                 append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
                     "Restored $interrupted interrupted response(s) from the local archive."))
@@ -255,6 +292,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { memoryStore.peekChatTask() }.getOrNull()?.let { (id, mem) ->
                 memoryTaskId = id
                 memory = mem
+                reattachSuppressed = !mem.isBlank()
             }
             openArtifactHint = runCatching { archive.latestOpenArtifact() != null }.getOrDefault(false)
             refreshCanContinue()
@@ -273,6 +311,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         lastTurnHitLimit = false
 
         _generating.value = true
+        // Keep the process schedulable in the background / with the screen off.
+        GenerationService.start(app)
 
         generationJob = viewModelScope.launch(Dispatchers.Default) {
             // Plan 004 layer A: persist the user message immediately, then
@@ -297,9 +337,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val (id, mem) = withContext(Dispatchers.IO) { memoryStore.loadOrCreateChatTask() }
                     memoryTaskId = id
                     memory = mem
+                    if (!mem.isBlank()) reattachSuppressed = true
                 }
+                // A casual message must never seed or drag the task memory:
+                // seed the goal only from actual work requests.
+                val taskIntent = TaskIntent.looksLikeTask(text)
                 memory = memory
-                    .withGoalIfEmpty(text)
+                    .let { if (it.goal.isEmpty() && taskIntent) it.withGoalIfEmpty(text) else it }
                     .withConstraintsFrom(text)
                     .withDecisionFrom(text)
 
@@ -307,8 +351,13 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // changed since the last embed (unchanged memory is already in
                 // the frozen prompt prefix and re-sending it would just
                 // destabilize the prefix), or when it is the first send.
-                val embedMemory = lastEmbeddedMemoryFingerprint == null ||
-                    lastEmbeddedMemoryFingerprint != memoryFingerprint(memory)
+                val embedMemory = if (reattachSuppressed && !taskIntent) {
+                    false
+                } else {
+                    if (reattachSuppressed) reattachSuppressed = false
+                    lastEmbeddedMemoryFingerprint == null ||
+                        lastEmbeddedMemoryFingerprint != memoryFingerprint(memory)
+                }
                 val history = promptPrefix + ("user" to text)
                 val nCtx = LlamaEngine.contextSize().let { if (it > 0) it else 2048 }
                 val assembler = PromptAssembler({ t -> LlamaEngine.countTokens(t) }, nCtx)
@@ -502,6 +551,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _generating.value = false
                 generationJob = null
+                GenerationService.stop(app)
                 refreshCanContinue()
             }
         }
@@ -519,8 +569,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         if (!LlamaEngine.isModelLoaded) return
         lastTurnHitLimit = false
         _generating.value = true
+        // Keep the process schedulable in the background / with the screen off.
+        GenerationService.start(app)
 
         generationJob = viewModelScope.launch(Dispatchers.Default) {
+            reattachSuppressed = false
             val resume = withContext(Dispatchers.IO) { artifactStore.latestOpenArtifact(tailChars = 600) }
             val resumeArtifactId = resume?.artifactId
             if (memory.nextAction.isEmpty() && resume == null &&
@@ -647,7 +700,11 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             if (resumeArtifactId != null) {
                                 // Strip the RAW model bytes only - never the UI
                                 // placeholder text ("(stopped before any output)").
-                                val continuation = ArtifactContinuation.strip(builder.toString())
+                                // The model was told to resume with the very next
+                                // byte; it frequently re-emits part of the cut-off
+                                // tail first, so drop the leading overlap too.
+                                val stripped = ArtifactContinuation.strip(builder.toString())
+                                val continuation = ArtifactContinuation.stripOverlap(stripped, anchor)
                                 if (continuation.isNotEmpty()) {
                                     withContext(Dispatchers.IO) {
                                         artifactStore.appendBytesToOpenArtifact(resumeArtifactId, continuation)
@@ -712,6 +769,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _generating.value = false
                 generationJob = null
+                GenerationService.stop(app)
                 refreshCanContinue()
             }
         }
@@ -771,6 +829,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     (if (st.prefillTokensPerSecond > 0) " (${fmt(st.prefillTokensPerSecond)} tok/s)" else ""))
                 out.appendLine("  reused from KV     : ${st.reusedTokens} tokens" +
                     if (st.fullReprefill) " - FULL RE-PREFILL" else "")
+                out.appendLine("  kv resets          : epoch ${st.kvEpoch}" +
+                    (runCatching { LlamaEngine.lastResetLog().trimEnd().replace("\n", " | ") }.getOrNull()
+                        ?.let { " ($it)" } ?: ""))
                 out.appendLine("  generated          : ${st.tokens} tokens in ${fmt(st.seconds)} s" +
                     (if (st.tokensPerSecond > 0) " (${fmt(st.tokensPerSecond)} tok/s)" else ""))
                 out.appendLine()
@@ -821,6 +882,35 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         LlamaEngine.abort()
     }
 
+    /**
+     * Manual restore of the most recent CLOSED (sealed) chat into the live
+     * transcript. Sealed rows are copied as NEW rows (append-only archive);
+     * the model-visible history is rebuilt from the restored transcript and
+     * the native KV state is cleared so the next turn actually continues
+     * the restored conversation.
+     */
+    fun restoreArchivedChat() {
+        if (_generating.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val restored = runCatching { archive.restoreLatestSealedSession() }
+                .getOrElse { e ->
+                    Log.e("ShostaArchive", "restore of sealed chat failed", e)
+                    return@launch
+                }
+            if (restored == 0) {
+                appendNote(Role.INFO, "No previous closed chat to restore.")
+                return@launch
+            }
+            val rows = runCatching { archive.loadLiveMessages() }.getOrDefault(emptyList())
+            mergeLiveRows(rows)
+            rebuildPrefixFromTranscript()
+            reattachSuppressed = false
+            runCatching { LlamaEngine.clearContext("archive_restore") }
+            appendNote(Role.INFO, "Restored your previous closed chat ($restored messages).")
+            refreshCanContinue()
+        }
+    }
+
     /** Clears the conversation and the native KV/recurrent state. */
     fun clearConversation(onCleared: () -> Unit = {}) {
         generationJob?.cancel()
@@ -844,6 +934,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 memoryTaskId = null
                 promptPrefix = emptyList()
                 lastEmbeddedMemoryFingerprint = null
+                reattachSuppressed = false
                 lastTurnHitLimit = false
                 openArtifactHint = false
                 _canContinue.value = false

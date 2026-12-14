@@ -435,7 +435,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setContextLength(v: Int) = updateSettings(nCtx = v.coerceIn(512, 4096))
-    fun setThreads(v: Int) = updateSettings(nThreads = v.coerceIn(1, 4))
+    fun setThreads(v: Int) = updateSettings(nThreads = v.coerceIn(1, 8))
     fun setEnableThinking(v: Boolean) = updateSettings(enableThinking = v)
 
     /** Tree URI string for display ("stored in your chosen folder"). */
@@ -489,6 +489,9 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("First token (incl. template+tokenize): ${if (st.firstTokenMs >= 0) "${st.firstTokenMs} ms" else "n/a"}")
             appendLine("  of which chat template: ${st.templateMs} ms, tokenization: ${st.tokenizeMs} ms")
             appendLine("KV resets so far this session (epoch): ${st.kvEpoch}")
+            appendLine("KV reset reasons:")
+            append(runCatching { LlamaEngine.lastResetLog() }.getOrDefault("unavailable").trimEnd())
+            appendLine()
             append("Context used: ${st.kvPositions} tokens")
         }
     }

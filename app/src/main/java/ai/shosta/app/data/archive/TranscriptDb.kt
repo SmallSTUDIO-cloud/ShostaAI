@@ -44,6 +44,10 @@ class TranscriptDb private constructor(context: Context) :
     /** Chained to open helper after every getWritableDatabase(). */
     private fun openAndReady(): SQLiteDatabase {
         val db = writableDatabase
+        // WAL: concurrent readers (diagnostics) while streaming rewrites the
+        // assistant row on every publish tick; synchronous=NORMAL keeps the
+        // commit cost low without sacrificing crash safety of the archive.
+        runCatching { db.enableWriteAheadLogging() }
         // Defensive "create missing" on every open: cheap (no-op when all
         // tables exist) and keeps old installs safe across schema evolution.
         db.execSQL(SCHEMA_MESSAGES.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
@@ -136,6 +140,33 @@ class TranscriptDb private constructor(context: Context) :
         return openAndReady().update(
             "transcript_messages", v, "sealed_ms IS NULL", null,
         )
+    }
+
+    /**
+     * Copy the most recent SEALED session back into the live view (as NEW
+     * rows; the sealed originals are kept, never modified). Returns how many
+     * messages were restored (0 = nothing to restore). Used by the Settings
+     * "Restore previous chat" action: sealing happens implicitly when a chat
+     * is cleared, and until this existed the sealed history was retained on
+     * disk but unreachable from the UI - which reads as "history lost".
+     */
+    @Synchronized
+    fun restoreLatestSealedSession(): Int {
+        val db = openAndReady()
+        val latestSealed = db.rawQuery(
+            "SELECT MAX(sealed_ms) FROM transcript_messages WHERE sealed_ms IS NOT NULL",
+            null,
+        ).use { cur -> if (cur.moveToFirst() && !cur.isNull(0)) cur.getLong(0) else -1L }
+        if (latestSealed <= 0) return 0
+        val (beforeLive, _) = countsForReport()
+        db.execSQL(
+            "INSERT INTO transcript_messages(role, text, created_ms, finalized, sealed_ms) " +
+                "SELECT role, text, ?, finalized, NULL FROM transcript_messages " +
+                "WHERE sealed_ms = ? ORDER BY id",
+            arrayOf(System.currentTimeMillis(), latestSealed),
+        )
+        val (afterLive, _) = countsForReport()
+        return afterLive - beforeLive
     }
 
     @Synchronized

@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.ClickableText
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -69,9 +70,31 @@ fun MarkdownContent(
     }
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        blocks.forEach { block ->
-            MarkdownBlock(block, contentColor)
+        // Selection strategy: contiguous prose blocks share ONE
+        // SelectionContainer (select across paragraphs); every code block is
+        // standalone - its header row (copy button) lives OUTSIDE any
+        // selection container so taps reach it even while a selection is
+        // active, and only the code text itself is selectable.
+        var proseRun = mutableListOf<Block>()
+        fun flushProseRun() {
+            if (proseRun.isEmpty()) return
+            val run = proseRun
+            proseRun = mutableListOf()
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    run.forEach { MarkdownBlock(it, contentColor) }
+                }
+            }
         }
+        for (block in blocks) {
+            if (block is Block.Code) {
+                flushProseRun()
+                CodeBlockView(block)
+            } else {
+                proseRun += block
+            }
+        }
+        flushProseRun()
     }
 }
 
@@ -212,7 +235,7 @@ private fun CodeBlockView(block: Block.Code) {
                     copyText = { block.code.removeSuffix(CURSOR) },
                     contentDescription = "Copy code block",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    showLabel = false,
+                    showLabel = true,
                 )
             }
             Spacer(Modifier.height(4.dp))
@@ -227,13 +250,15 @@ private fun CodeBlockView(block: Block.Code) {
                     codeScheme.onSurfaceVariant,
                 )
             }
-            Text(
-                text = highlighted,
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.bodyMedium,
-                color = onSurface,
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-            )
+            SelectionContainer {
+                Text(
+                    text = highlighted,
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = onSurface,
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                )
+            }
         }
     }
 }
@@ -408,8 +433,22 @@ private fun AnnotatedString.Builder.appendInlines(
         when (inline) {
             // Plain text runs through the LaTeX-lite → Unicode math renderer
             // (x^2 -> x², \frac{a}{b} -> a⁄b, \pi -> π, ...). Code spans
-            // (Inline.Code) deliberately bypass it.
-            is Inline.Plain -> append(MathText.render(inline.text))
+            // (Inline.Code) deliberately bypass it. Math runs additionally
+            // get serif styling (variables italic, digits/operators upright)
+            // so rendered math reads as math, not as body text.
+            is Inline.Plain -> {
+                for (seg in MathText.renderSegmented(inline.text)) {
+                    when (seg.style) {
+                        MathStyle.Prose -> append(seg.text)
+                        MathStyle.MathUpright -> withStyle(SpanStyle(fontFamily = FontFamily.Serif)) {
+                            append(seg.text)
+                        }
+                        MathStyle.MathItalic -> withStyle(SpanStyle(fontFamily = FontFamily.Serif, fontStyle = FontStyle.Italic)) {
+                            append(seg.text)
+                        }
+                    }
+                }
+            }
             is Inline.Code -> withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
                 append(inline.text)
             }

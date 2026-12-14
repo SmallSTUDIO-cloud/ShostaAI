@@ -81,3 +81,37 @@ feedback, (c) testability hooks — none of which change the success path.
 - Compose UI test in `androidTest` (needs ui-test-junit4 + a runner; the
   project has neither; adding unverified UI-test infra is out of scope for
   minimal-dependency policy until the repro exists to pin).
+
+---
+
+## Update (2026-12-14, directive round): H2 root cause + structural fix shipped
+
+The user confirmed on device: **tapping copy produced NO feedback at all** —
+no "Copied!" label, no check-mark swap, no "Copy failed". That pattern rules
+out H1 (an exception would have shown the failure label the phase-6 build
+already renders) and fits H2/tap-miss:
+
+Verified defects found in source (not hypotheses):
+
+1. **28dp touch target.** `CopyIconButton` used `.height(28.dp)` — half the
+   48dp platform minimum. Misses were routine on a dense list, and a miss
+   looks exactly like a dead button. Fixed: `.heightIn(min = 48.dp)`.
+2. **Icon-only feedback on code blocks.** The code-block button passed
+   `showLabel = false`, so the "Copied!" text never appeared; the only signal
+   was an 18dp icon swap. Fixed: label always shown.
+3. **Copy buttons lived INSIDE the SelectionContainer.** The code-block
+   header button sat inside the assistant bubble's one selection container.
+   While a text selection is active, single taps landing on the container
+   are consumed to dismiss the selection — the button never fires. Structural
+   fix (deterministic, not a workaround): the code-block header (with its
+   copy button) is now OUTSIDE any selection container; the code text alone
+   is selectable. Prose blocks share one SelectionContainer per contiguous
+   run; the ChatScreen-level SelectionContainer wrapper was removed.
+4. The whole-response copy button was and remains outside selection.
+
+Still open (needs device): H1 vs H4 split at large byte sizes — the
+`ShostaCopy` log lines now discriminate them (`I/copied N bytes` vs
+`W/clipboard.setText failed; bytes=N`). The 15-test Phase-8 matrix
+(docs/directive-001-root-cause.md §7) covers this. No device measurement has
+been run yet; the fix above is structural and its effects must be re-measured
+on the M02s.

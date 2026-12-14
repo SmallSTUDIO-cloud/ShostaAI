@@ -23,4 +23,25 @@ object ArtifactContinuation {
         CLOSE_LINE.find(t)?.let { m -> t = t.substring(0, m.range.first) }
         return t
     }
+
+    /**
+     * Drop the largest leading run of [continuation] that is ALSO the suffix
+     * of [anchorTail] (the exact bytes already persisted). Models routinely
+     * re-emit the cut-off tail before resuming; appending those bytes verbatim
+     * duplicates content in the artifact. Purely byte-based: the result never
+     * contains bytes different from the model's output, it only drops a prefix.
+     *
+     * Returns [continuation] unchanged when there is no overlap. A continuation
+     * that is nothing but a re-emitted tail collapses to "" (nothing to add).
+     */
+    fun stripOverlap(continuation: String, anchorTail: String, maxOverlap: Int = 600): String {
+        if (continuation.isEmpty() || anchorTail.isEmpty()) return continuation
+        val max = minOf(minOf(maxOverlap, anchorTail.length), continuation.length)
+        for (l in max downTo 1) {
+            if (anchorTail.endsWith(continuation.substring(0, l))) {
+                return continuation.substring(l)
+            }
+        }
+        return continuation
+    }
 }

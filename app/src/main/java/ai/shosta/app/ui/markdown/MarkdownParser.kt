@@ -85,8 +85,12 @@ object InlineParser {
             val c = s[i]
             when {
                 // Backslash escapes: \* \_ \` \[ etc. stay literal.
+                // Dollar escapes become U+E000 (private use) which MathText
+                // maps back to '$' - the raw '$' would be liable to open a
+                // paired-dollar math run and vanish the currency.
                 c == '\\' && i + 1 < s.length && s[i + 1] in ESCAPABLE -> {
-                    buf.append(s[i + 1]); i += 2
+                    if (s[i + 1] == '$') buf.append('\uE000') else buf.append(s[i + 1])
+                    i += 2
                 }
 
                 // Code spans: `code`, ``code with ` inside``.

@@ -38,9 +38,15 @@ data class WorkingMemory(
     val artifacts: List<String> = emptyList(),
 ) {
 
+    /** True when every field is empty (nothing worth persisting or embedding). */
+    fun isBlank(): Boolean =
+        goal.isEmpty() && constraints.isEmpty() && activeTask.isEmpty() &&
+            successCriteria.isEmpty() && plan.isEmpty() && completedSteps.isEmpty() &&
+            decisions.isEmpty() && nextAction.isEmpty() && artifacts.isEmpty()
+
     /** Render the compact system preamble. Byte-stable for equal state. */
     fun render(): String = buildString {
-        appendLine("[Shosta working memory - compact, persistent]")
+        appendLine("Task state (persistent)")
         appendLine("Goal: " + goal.ifEmpty { "-" })
         if (constraints.isNotEmpty()) {
             appendLine("Constraints:")

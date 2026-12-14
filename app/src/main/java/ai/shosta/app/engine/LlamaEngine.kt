@@ -264,6 +264,12 @@ object LlamaEngine {
     /** Device/ABI/engine information for the settings screen and test reports. */
     fun systemInfo(): String = nativeSystemInfo()
 
+    /** Which KV resets have fired since model load, with reasons (diagnostics). */
+    fun lastResetLog(): String {
+        val h = handle
+        return if (h == 0L) "(model not loaded)" else runCatching { nativeResetLog(h) }.getOrDefault("unavailable")
+    }
+
     fun stats(): GenStats {
         val h = handle
         if (h == 0L) return GenStats(0, 0.0, 0.0, -1, 0, 0)
@@ -332,6 +338,7 @@ object LlamaEngine {
     private external fun nativeUnload(handle: Long)
     private external fun nativeMemoryInfo(handle: Long): String
     private external fun nativeSystemInfo(): String
+    private external fun nativeResetLog(handle: Long): String
     private external fun nativeStats(handle: Long): DoubleArray
     private external fun nativeLoadSeconds(handle: Long): Double
     private external fun nativeInitCrashCapture(path: String)

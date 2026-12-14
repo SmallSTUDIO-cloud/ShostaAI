@@ -317,8 +317,13 @@ void Engine::reset_kv_state(const char *reason) {
     n_pos_ = 0;
     kv_epoch_++;
     kv_dirty_ = false;
+    const char *r = reason ? reason : "?";
+    last_reset_reason_ = r;
+    const std::string entry = "kv_epoch=" + std::to_string(kv_epoch_) + " reason=" + r + "\n";
+    if (reset_log_.size() + entry.size() <= 512) reset_log_ += entry;
+
     SHOSTA_LOGI("KVTRACE kv-reset: epoch=%lld reason=%s state_tokens_before=%zu",
-                (long long)kv_epoch_, reason ? reason : "?", before);
+                (long long)kv_epoch_, r, before);
 }
 
 TurnResult Engine::start_turn(const std::vector<Message> &history, std::string *err) {
@@ -344,6 +349,8 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     const int64_t t_fn_start = now_us();
     t_turn_start_us_ = t_fn_start;
     stats_ = GenerationStats{};
+    stats_.last_reset_reason = last_reset_reason_;
+    stats_.reset_log = reset_log_;
 
     if (!ctx_ || !model_ || !tmpls_) return fail("model not loaded");
     if (history.empty()) return fail("empty conversation history");
@@ -439,6 +446,9 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
                     + " tokens but the " + std::to_string(params_.n_ctx) + "-token context window is full");
     }
 
+    stats_.last_reset_reason = last_reset_reason_;
+    stats_.reset_log = reset_log_;
+    // refresh: a reset may have happened during this turn's prep (dirty recovery / trim refused)
     pending_ = std::move(toks);
     pending_off_ = k;
 
@@ -509,6 +519,8 @@ std::u16string Engine::step_once(bool *done, bool *aborted, std::string *err) {
         stats_.tokens_per_second =
             stats_.seconds > 0.0 ? stats_.tokens_generated / stats_.seconds : 0.0;
         stats_.kv_positions = n_pos_;
+        stats_.last_reset_reason = last_reset_reason_;
+        stats_.reset_log = reset_log_;
         SHOSTA_LOGI("KVTRACE turn-end: epoch=%lld kv_pos=%lld generated=%d full_reprefill=%d",
                     (long long)kv_epoch_, (long long)n_pos_, stats_.tokens_generated,
                     stats_.full_reprefill ? 1 : 0);
@@ -754,6 +766,8 @@ void Engine::unload() {
     just_sampled_ = false;
     just_sampled_tok_ = -1;
     kv_dirty_ = false;
+    last_reset_reason_.clear();
+    reset_log_.clear();
     load_seconds_ = 0.0;
     load_mode_used_.clear();
 }

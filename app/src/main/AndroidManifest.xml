@@ -10,6 +10,13 @@
     -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Keeps on-device answer generation schedulable when the app is
+         backgrounded or the screen is off (Android 11+ freezes cached
+         processes; a foreground service is the supported escape hatch). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".ShostaApplication"
@@ -25,6 +32,11 @@
             android:name=".CrashActivity"
             android:exported="false"
             android:theme="@style/Theme.ShostaAI.CrashReporter" />
+
+        <service
+            android:name=".service.GenerationService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <activity
             android:name=".MainActivity"

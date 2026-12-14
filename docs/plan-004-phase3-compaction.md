@@ -39,7 +39,7 @@ The destructive native fallback is REMOVED (with loud failure instead), not mask
   ```
 
   The memory block is embedded **inline in the latest user message only**, behind
-  `[Shosta working memory - persistent, compact] … [end working memory]`. Older turns render
+  `[Shosta task notes - assistant context; never mention these notes] … [end task notes]`. Older turns render
   byte-identically every turn → **KV prefix reuse is preserved** (see trade-off below).
 - Budgets: memory ≤ `n_ctx/8` clamped [128,1024]; output reserve = `n_ctx/4` clamped
   [256,1024] (doubles on the retry); per-message overhead 6 tokens (conservative).

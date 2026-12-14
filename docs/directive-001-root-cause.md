@@ -247,3 +247,135 @@ Send these in one chat, nothing else:
   (KVTRACE `kv-trim-refused` rate)? If >0, decide on a bounded `n_rs_seq`
   experiment with on-device A/B only.
 - RSS/RssAnon/RssFile decomposition after the 10-turn run.
+
+---
+
+# Addendum — 2026-12-14: six-section "fix ALL outstanding problems" round
+
+The user supplied a standing directive to fix ALL outstanding Shosta AI
+problems (not hide them), with verified root causes separated from
+hypotheses, device measurement as the definition of done. This addendum
+records what was found and fixed in this round. **Nothing here is claimed
+verified on the M02s yet** — every perf/UX effect must be re-measured on
+device (§7 matrix extended with the new tests below).
+
+## A. Verified root causes (found in source, not hypotheses)
+
+1. **"Hello" answers with task/working-memory text — the goal-seeding bug.**
+   `ChatViewModel.send()` called `memory.withGoalIfEmpty(text)` on EVERY
+   message: the FIRST user message ever became the persistent task goal.
+   A greeting ("hello") became `Goal: hello`, was persisted to SQLite, and
+   was re-embedded inline at the head of the next prompt — the model then
+   echoed its own task briefing. **Fix:** goal is seeded only when
+   `TaskIntent.looksLikeTask(text)` (new pure classifier, unit-tested);
+   casual chat never creates a goal. (`data/memory/TaskIntent.kt`,
+   `ChatViewModel.kt`, `WorkingMemory.kt` — heading line removed;
+   `PromptAssembler.kt` — fence reworded to
+   "[Shosta task notes - assistant context; never mention these notes]" +
+   anti-echo closing line.)
+2. **Cold-start re-attach poisoned fresh chats.** A persisted task was
+   re-attached at peekChatTask() and embedded into the next turn regardless
+   of topic. **Fix:** `reattachSuppressed` — the block is not embedded
+   until the first task-intent message or an explicit Continue.
+3. **Restored chat was invisible to the model (conversation regression).**
+   The cold-start transcript restore put messages in `_messages` but never
+   rebuilt the frozen assembly prefix, so after a process death the next
+   turn's prompt omitted the restored conversation entirely. **Fix:**
+   `rebuildPrefixFromTranscript()` — rebuilds the USER/ASSISTANT prefix and
+   resets KV fingerprint after any restore path.
+4. **"KV resets: 2" with no attribution.** Native resets were counted in
+   the log but never surfaced in the export; the number was unexplainable
+   off-device. **Fix:** `last_reset_reason` + bounded `reset_log` flow from
+   native `reset_kv_state(reason)` into `GenerationStats` →
+   `nativeResetLog()` JNI → Settings diagnostics export + per-turn
+   benchmark lines. Now the M02s can say WHICH resets fired
+   (`kv_dirty_recovery` / `kv_trim_refused` / `prompt_compaction` /
+   `user_clear` / `archive_restore`).
+5. **Copy buttons: dead taps (see docs/plan-004-phase6-copy.md §Update).**
+   Structural defects fixed: 28dp→48dp touch target; icon-only feedback on
+   code blocks → always-visible label; copy buttons moved OUTSIDE the
+   SelectionContainer (H2 tap-swallow). Whole-response button was always
+   outside; it benefits from the 48dp target.
+6. **Generation silently stopped on screen-lock/background.** Android 11+
+   freezes cached processes; the decode coroutine stopped dead. **Fix:**
+   `GenerationService` (foreground service, dataSync type, partial wake
+   lock, ongoing notification) started on send/continue, stopped in every
+   terminal path. Manifest gains FOREGROUND_SERVICE[_DATA_SYNC], WAKE_LOCK,
+   POST_NOTIFICATIONS (granted at runtime on Android 13+; service works
+   without it, notification just doesn't show).
+7. **Math rendered as ordinary body text, not math (user-confirmed).**
+   MathText output was appended as plain text in the body font. **Fix:**
+   new `MathText.renderSegmented()` classifies delimited math runs;
+   variables render serif-italic, digits/operators upright serif
+   (TeX convention) — zero new dependencies. Escaped dollars (`\$`) no
+   longer open math runs (inline parser now emits U+E000, MathText restores
+   it). Unit tests added (`MathTextSegmentTest`).
+8. **Continuation duplicated its cut-off tail.** The Continue path folded
+   raw model output into the artifact; models routinely re-emit the tail.
+   **Fix:** `ArtifactContinuation.stripOverlap()` drops the largest leading
+   run of the continuation that matches the persisted anchor tail
+   (unit-tested, `ArtifactContinuationOverlapTest`).
+9. **WAL not enabled.** Streaming rewrites the assistant row every publish
+   tick; the archive now runs in WAL mode with synchronous=NORMAL.
+10. **Threads ceiling 4→8 in Settings** (default unchanged at 4; for
+    on-device A/B only — no perf claim).
+11. **"Restore previous closed chat"** (Settings → Conversation): sealed
+    archive rows are copied back as NEW live rows, the frozen prefix is
+    rebuilt, KV cleared (`archive_restore`) — previously sealed history was
+    retained on disk but unreachable, reading as data loss.
+
+## B. Hypotheses (NOT yet distinguished on device — do not confuse with §A)
+
+- H2 vs H1/H4 split for copy failures at LARGE payloads (≥1 MB binder
+  transaction): the ShostaCopy log discriminates; device pending.
+- Whether 5–8 decode threads lose (bandwidth) or win (parallel prefill) on
+  the SD450 — measurable with the in-app benchmark after reload.
+- Whether `kv_trim_refused` fires in practice for Qwen BPE seam
+  re-tokenization (if >0, decide bounded `n_rs_seq` experiment — device A/B
+  only).
+- Root cause of the residual 1.57 tok/s decode rate (2B Q4_K_M on 8×A53
+  with 4 threads; llama.cpp ARMv7 dot-product path is already NEON).
+  Candidates: memory bandwidth, thermal throttling, thread count, NEON
+  quant kernels. Measure, don't guess.
+- The historical "$2$" complaint basis: plan-004 acceptance renders "$2$"
+  as "2" (math). The user clarification — "ordinary 2, not math fonts" —
+  matches §A7 exactly.
+
+## C. What did NOT change (preserved working behavior)
+
+- KV prefix freeze + embed-on-change (f955924); stats-wipe fix (f955924).
+- 32-bit (armeabi-v7a) + 64-bit both packaged; llama.cpp pinned d4adfb47;
+  ARMv7 NEON fp16 guard patch via scripts/apply-patches.sh.
+- Clear-conversation semantics (seal, never delete) — restore added, not
+  replaced.
+- Continue/resume byte-exact artifact append (only an overlap strip added).
+- Whole-response copy remains outside selection; code-block copy remains
+  working (now with label + 48dp target).
+- Raw SQLite archive; no DataStore; no new dependencies anywhere.
+
+## D. Device verification still required (same M02s, no adb needed)
+
+Extend the §7 matrix with:
+
+16. Fresh install → send "hello" → reply must be a natural greeting with
+    NO bracket/notes text; diagnostics must show no fence in the export.
+17. Kill app (recents → swipe), relaunch → visible history present AND
+    the model answers a follow-up about the pre-kill topic (prefix rebuild).
+18. Settings → Conversation → "Restore previous closed chat" after a clear
+    → old chat reappears; model recalls its content.
+19. Start a ~400-token answer, lock the screen for 30 s, unlock → generation
+    continued (notification present), not frozen; stop button still works.
+20. Copy the whole response and a code-block — both must show "Copied!"
+    with 48dp targets; export diagnostics and check the ShostaCopy line.
+21. Inline math ($x^2$, \frac{a}{b}, $$…$$) renders serif with italic
+    variables, not body-sans.
+22. In-app benchmark with threads 4 vs 8 (reload model between runs) —
+    report which wins on prefill/decode; no default changed without it.
+
+## E. Status vs "definition of done"
+
+Incomplete — this round closes (pending device) several outstanding
+issues, but the directive's definition of done (every issue verified-fixed
+or documented blocker + final APK tested on the target device) is NOT met
+by CI green alone. No speedup is claimed. The KV-reset diagnostics and the
+benchmark export are the instruments the device run must read.

@@ -68,7 +68,7 @@ object DeviceCapabilities {
         DeviceTier.HIGH -> 4096
     }
 
-    /** Decode/prefill threads. >4 has diminishing returns & memory bandwidth limits on LITTLE cores. */
+    /** Decode/prefill threads. Default 4 (bandwidth limits); Settings exposes up to 8 for on-device A/B. */
     fun recommendedThreads(tier: DeviceTier, cores: Int): Int = when (tier) {
         DeviceTier.LOW -> 4.coerceAtMost(cores.coerceAtLeast(1))
         DeviceTier.MID -> 4.coerceAtMost(cores.coerceAtLeast(1))

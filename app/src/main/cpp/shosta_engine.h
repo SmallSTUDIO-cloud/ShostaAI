@@ -71,6 +71,10 @@ struct MemoryInfo {
 
 struct GenerationStats {
     int    tokens_generated = 0;
+    // Directive fix: reset-reason observability. kv_epoch (above) is the
+    // cumulative reset counter; these identify WHICH reasons fired.
+    std::string last_reset_reason;    // most recent reset reason (empty = none since load)
+    std::string reset_log;            // bounded newline-separated kv_epoch/reason lines
     double seconds          = 0.0;   // decode wall time (excl. prefill)
     double tokens_per_second = 0.0;
     int64_t first_token_ms  = -1;    // from turn start to first sampled token
@@ -231,6 +235,8 @@ private:
     // state reset happened (and on which path) instead of KV reuse.
     int64_t kv_epoch_    = 0;
     void reset_kv_state(const char *reason);   // clear KV + bookkeeping + epoch bump + log
+    std::string last_reset_reason_;   // reason of the most recent reset_kv_state() call
+    std::string reset_log_;           // bounded history of recent resets (since model load)
     int64_t t_turn_start_us_  = 0;
     int64_t t_prefill_end_us_ = 0;
     int64_t t_first_token_us_ = 0;

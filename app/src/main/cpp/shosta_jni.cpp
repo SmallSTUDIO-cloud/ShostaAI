@@ -393,6 +393,23 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeStats(JNIEnv *env, jobject, jlong ha
     return out;
 }
 
+JNIEXPORT jstring JNICALL
+Java_ai_shosta_app_engine_LlamaEngine_nativeResetLog(JNIEnv *env, jobject, jlong handle) {
+    // Directive diagnostics: which KV resets have fired since model load, with
+    // reasons - answers "KV resets: 2" without logcat/adb.
+    std::string out;
+    if (eng(handle)) {
+        const shosta::GenerationStats s = eng(handle)->stats();
+        out = s.reset_log.empty() ? std::string("(no KV resets since model load)") : s.reset_log;
+        if (!s.last_reset_reason.empty()) {
+            out += "last: " + s.last_reset_reason + "\n";
+        }
+    } else {
+        out = "(model not loaded)";
+    }
+    return new_jstring_utf8(env, out);
+}
+
 JNIEXPORT jdouble JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeLoadSeconds(JNIEnv *, jobject, jlong handle) {
     return eng(handle) ? eng(handle)->load_seconds() : 0.0;

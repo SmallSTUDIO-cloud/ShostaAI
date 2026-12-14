@@ -59,6 +59,7 @@ fun SettingsSheet(
 ) {
     val state by vm.state.asComposeState()
     val settings by vm.settings.asComposeState()
+    val generating by chatVm.generating.asComposeState()
     val benchRunning by chatVm.benchmarkRunning.asComposeState()
     val benchReport by chatVm.benchmarkReport.asComposeState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -126,7 +127,7 @@ fun SettingsSheet(
 
             Text("Threads: ${settings.nThreads}", fontWeight = FontWeight.Medium)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (v in 1..4) {
+                for (v in 1..8) {
                     TextButton(
                         onClick = { vm.setThreads(v) },
                         enabled = v != settings.nThreads,
@@ -135,10 +136,11 @@ fun SettingsSheet(
                 }
             }
             Text(
-                "Generation is memory-bandwidth-bound on this device, so 1-4 threads " +
-                    "usually measure the same; threads mainly speed up prompt " +
-                    "processing (the wait before the first token). Compare with the " +
-                    "per-message stats and Settings > Diagnostics.",
+                "Generation is memory-bandwidth-bound on this device, so 1-4 threads usually " +
+                    "measure the same. 5-8 are exposed so you can A/B them with the in-app " +
+                    "benchmark on your device (applies on next model load). Threads mainly " +
+                    "speed up prompt processing - the wait before the first token. Compare " +
+                    "with the per-message stats and Settings > Diagnostics.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -205,6 +207,23 @@ fun SettingsSheet(
                 }
             }
             Spacer(Modifier.height(14.dp))
+
+            // ---------------------------------------------- conversation -
+            SettingsSection("Conversation")
+            Text(
+                "Closing or clearing a chat seals it into the local archive - never deletes it. " +
+                    "This brings the most recent closed chat back as the live transcript.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            TextButton(
+                onClick = {
+                    onDismiss()
+                    chatVm.restoreArchivedChat()
+                },
+                enabled = !generating,
+            ) { Text("Restore previous closed chat") }
+            Spacer(Modifier.height(10.dp))
 
             // ------------------------------------------------ diagnostic -
             SettingsSection("Diagnostics")

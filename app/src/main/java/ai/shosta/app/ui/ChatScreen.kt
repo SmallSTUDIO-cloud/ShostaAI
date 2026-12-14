@@ -28,7 +28,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import ai.shosta.app.ui.markdown.MarkdownContent
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -162,15 +161,15 @@ private fun ChatBubble(msg: ChatMessage) {
                     // Markdown rendering + streaming cursor live entirely in
                     // the render path: msg.text itself never contains the
                     // cursor glyph, so saved history stays clean.
-                    // SelectionContainer enables standard long-press selection.
-                    SelectionContainer {
-                        MarkdownContent(
-                            messageId = msg.id,
-                            text = msg.text,
-                            streaming = msg.streaming,
-                            contentColor = contentColor,
-                        )
-                    }
+                    // Selection is owned by MarkdownContent itself (prose
+                    // runs in one SelectionContainer, code blocks standalone
+                    // with the copy button outside selection).
+                    MarkdownContent(
+                        messageId = msg.id,
+                        text = msg.text,
+                        streaming = msg.streaming,
+                        contentColor = contentColor,
+                    )
                 }
                 // Copy entire response - works during streaming too (the
                 // lambda reads msg.text at click time) and never includes

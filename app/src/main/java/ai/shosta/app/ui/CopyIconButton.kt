@@ -6,7 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.Icon
@@ -74,7 +74,9 @@ fun CopyIconButton(
 
     Row(
         modifier = modifier
-            .height(28.dp)
+            // 48dp minimum touch target (was 28dp: taps on a dense list
+            // routinely missed, which read as a dead button with zero feedback).
+            .heightIn(min = 48.dp)
             .wrapContentSize(Alignment.CenterStart)
             .semantics { role = Role.Button }
             .testTag("copy:$contentDescription")

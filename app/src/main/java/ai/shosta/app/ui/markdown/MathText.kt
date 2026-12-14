@@ -33,6 +33,18 @@ package ai.shosta.app.ui.markdown
  * start a math run. Nested \frac{}{} and matrices are not supported
  * (left as literal LaTeX, never corrupted).
  */
+/** Style classification for rendered segments (see [MathText.renderSegmented]). */
+enum class MathStyle {
+    /** Normal body text (no math styling). */
+    Prose,
+    /** Variables/letters inside a math run: serif italic (the TeX convention). */
+    MathItalic,
+    /** Digits, operators, superscripts, spaces inside a math run: upright serif. */
+    MathUpright,
+}
+
+data class MathSegment(val text: String, val style: MathStyle)
+
 object MathText {
 
     private val SUPERSCRIPT = mapOf(
@@ -157,6 +169,94 @@ object MathText {
     /** Public entry point: prose-mode rendering. */
     fun render(text: String): String = renderInternal(text, strict = false)
 
+    // ------------------------------------------------------------------
+    // Styled segmentation (math runs carry serif + italic-variable styling
+    // so rendered math is visually distinct from body text - the closest
+    // thing to typeset math a Compose Text run can do without a WebView).
+    // ------------------------------------------------------------------
+
+    private data class MathSpan(val start: Int, val end: Int, val body: String, val display: Boolean)
+
+    /**
+     * Like [render] but preserves math extents: delimited math runs
+     * ($...$, \(...\), $$...$$, \[...\]) come out as serif segments
+     * (variables italic, digits/operators upright); everything else comes
+     * out as [MathStyle.Prose]. Never throws; unterminated or non-math
+     * dollar pairs come out as prose, byte-for-byte.
+     */
+    fun renderSegmented(text: String): List<MathSegment> {
+        if (text.isEmpty()) return emptyList()
+        val protected = text.replace("\\$", "\uE000")
+
+        // 1) Collect every math-span candidate from every delimiter style,
+        //    then greedily accept left-to-right without overlaps.
+        val cand = ArrayList<MathSpan>()
+        DISPLAY_MATH_DOLLAR.findAll(protected).forEach { m ->
+            cand += MathSpan(m.range.first, m.range.last + 1, m.groupValues[1], display = true)
+        }
+        DISPLAY_MATH_BRACKET.findAll(protected).forEach { m ->
+            cand += MathSpan(m.range.first, m.range.last + 1, m.groupValues[1], display = true)
+        }
+        INLINE_MATH_PAREN.findAll(protected).forEach { m ->
+            cand += MathSpan(m.range.first, m.range.last + 1, m.groupValues[1].trim(), display = false)
+        }
+        INLINE_MATH.findAll(protected).forEach { m ->
+            if (isInlineMathBody(m.groupValues[1])) {
+                cand += MathSpan(m.range.first, m.range.last + 1, m.groupValues[1], display = false)
+            }
+        }
+        cand.sortWith(compareBy({ it.start }, { -(it.end - it.start) }))
+
+        val accepted = ArrayList<MathSpan>()
+        var lastEnd = 0
+        for (c in cand) {
+            if (c.start < lastEnd) continue
+            accepted += c
+            lastEnd = c.end
+        }
+
+        // 2) Emit segments: prose between math spans; math bodies strict-rendered.
+        val out = ArrayList<MathSegment>()
+        var cursor = 0
+        for (span in accepted) {
+            if (span.start > cursor) {
+                val prose = renderInternal(protected.substring(cursor, span.start), strict = false)
+                if (prose.isNotEmpty()) out += MathSegment(prose, MathStyle.Prose)
+            }
+            val rendered = if (span.display) {
+                renderDisplayMath(span.body)
+            } else {
+                renderInternal(span.body, strict = true)
+            }
+            appendMath(out, rendered)
+            cursor = span.end
+        }
+        if (cursor < protected.length) {
+            val prose = renderInternal(protected.substring(cursor), strict = false)
+            if (prose.isNotEmpty()) out += MathSegment(prose, MathStyle.Prose)
+        }
+        return out
+    }
+
+    /** Split an already-rendered math body into serif-italic letter runs and serif-upright runs. */
+    private fun appendMath(out: MutableList<MathSegment>, rendered: String) {
+        if (rendered.isEmpty()) return
+        val buf = StringBuilder()
+        var italic = MathChar.isVariableChar(rendered[0])
+        for (c in rendered) {
+            val isVar = MathChar.isVariableChar(c)
+            if (isVar != italic) {
+                out += MathSegment(buf.toString(), if (italic) MathStyle.MathItalic else MathStyle.MathUpright)
+                buf.setLength(0)
+                italic = isVar
+            }
+            buf.append(c)
+        }
+        if (buf.isNotEmpty()) {
+            out += MathSegment(buf.toString(), if (italic) MathStyle.MathItalic else MathStyle.MathUpright)
+        }
+    }
+
     private fun renderInternal(text: String, strict: Boolean): String {
         if (text.isEmpty()) return text
         var s = text
@@ -223,6 +323,13 @@ object MathText {
     }
 
     // ------------------------------------------------------------------
+
+    private object MathChar {
+        fun isVariableChar(c: Char): Boolean =
+            (c in 'A'..'Z') || (c in 'a'..'z') ||
+                (c in '\u00C0'..'\u024F') ||   // Latin-1 Supplement + Latin Extended-A/B
+                (c in '\u0370'..'\u03FF')       // Greek and Coptic
+    }
 
     private val MATRIX = Regex(
         """\\begin\{(matrix|pmatrix|bmatrix|vmatrix)\}(.*?)\\end\{\1\}""",
