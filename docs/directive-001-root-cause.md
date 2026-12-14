@@ -140,12 +140,16 @@ prefix. Device check: benchmark A2 must print `reused from KV: > 0` (and
 
 ## 6. Commit map (this change)
 
-- native stats-wipe fix: `shosta_engine.cpp`
-- frozen KV prefix + embed-on-change memory block:
-  `ChatViewModel.kt`, `PromptAssembler.kt`, `PromptAssemblerTest.kt` (+2 tests)
-- diagnostics export + in-app benchmark:
-  `ChatViewModel.kt` (`runBenchmark`), `SettingsSheet.kt`, `MainScreen.kt`
-- this report: `docs/directive-001-root-cause.md`
+- **f955924** (`arena/ab771551-shostaai`): native stats-wipe fix
+  (`shosta_engine.cpp`); frozen KV prefix + embed-on-change memory block
+  (`ChatViewModel.kt`, `PromptAssembler.kt`); `PromptAssemblerTest.kt` (+2 tests);
+  diagnostics export + in-app benchmark (`ChatViewModel.kt` `runBenchmark`,
+  `SettingsSheet.kt`, `MainScreen.kt`); this report.
+- CI (run **49319554609**): 6/6 jobs SUCCESS — Kotlin compile check (incl.
+  `PromptAssemblerTest`), Native proof aarch64 + armv7 (NEON build
+  compiles), Build #APK/AAB (shosta-ai-apks 34,997,367 B; shosta-ai-aab
+  23,860,109 B), 0 failure annotations. CI green ≠ device validation:
+  §7 remains mandatory on the M02s.
 
 ## 7. Device validation protocol (no PC/ADB)
 
