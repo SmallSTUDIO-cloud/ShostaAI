@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -57,6 +58,7 @@ fun CopyIconButton(
     showLabel: Boolean = true,
 ) {
     val clipboard = LocalClipboardManager.current
+    val view = LocalView.current
     var state by remember { mutableStateOf(CopyState.Idle) }
 
     LaunchedEffect(state) {
@@ -90,6 +92,10 @@ fun CopyIconButton(
                 try {
                     clipboard.setText(AnnotatedString(text))
                     state = CopyState.Copied
+                    // Tick haptic: the tap is acknowledged even before the
+                    // label change is noticed (user report: taps gave no
+                    // feedback at all). KEYBOARD_TAP is API 21+, always safe.
+                    view.performHapticFeedback(android.view.HapticFeedbackConstants.KEYBOARD_TAP)
                     Log.i("ShostaCopy", "copied ${text.toByteArray(Charsets.UTF_8).size} bytes ($contentDescription)")
                 } catch (e: Exception) {
                     state = CopyState.Failed

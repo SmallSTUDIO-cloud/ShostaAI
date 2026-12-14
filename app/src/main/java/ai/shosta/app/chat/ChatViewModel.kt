@@ -806,6 +806,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
             _benchmarkRunning.value = true
             _benchmarkReport.value = null
             _generating.value = true // block concurrent chat sends for the duration
+            GenerationService.start(app) // benchmark runs multi-turn prefill; keep it schedulable too
             fun fmt(v: Double): String = String.format("%.2f", v)
             // Returns null when the user aborted mid-turn (Stop button): the
             // benchmark stops early instead of charging ahead into more turns
@@ -882,6 +883,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 _generating.value = false
                 _benchmarkRunning.value = false
                 generationJob = null
+                GenerationService.stop(app)
             }
         }
     }

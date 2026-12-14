@@ -1,3 +1,15 @@
+/** Style classification for rendered segments (see [MathText.renderSegmented]). */
+enum class MathStyle {
+    /** Normal body text (no math styling). */
+    Prose,
+    /** Variables/letters inside a math run: serif italic (the TeX convention). */
+    MathItalic,
+    /** Digits, operators, superscripts, spaces inside a math run: upright serif. */
+    MathUpright,
+}
+
+data class MathSegment(val text: String, val style: MathStyle)
+
 package ai.shosta.app.ui.markdown
 
 /**
@@ -33,17 +45,6 @@ package ai.shosta.app.ui.markdown
  * start a math run. Nested \frac{}{} and matrices are not supported
  * (left as literal LaTeX, never corrupted).
  */
-/** Style classification for rendered segments (see [MathText.renderSegmented]). */
-enum class MathStyle {
-    /** Normal body text (no math styling). */
-    Prose,
-    /** Variables/letters inside a math run: serif italic (the TeX convention). */
-    MathItalic,
-    /** Digits, operators, superscripts, spaces inside a math run: upright serif. */
-    MathUpright,
-}
-
-data class MathSegment(val text: String, val style: MathStyle)
 
 object MathText {
 
