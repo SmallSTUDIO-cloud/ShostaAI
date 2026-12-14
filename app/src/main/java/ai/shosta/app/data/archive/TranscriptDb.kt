@@ -282,6 +282,77 @@ class TranscriptDb private constructor(context: Context) :
         )
     }
 
+    /** Newest artifact still marked streaming, or null. */
+    @Synchronized
+    fun latestOpenArtifact(): OpenArtifact? {
+        val cur = openAndReady().query(
+            "artifacts",
+            arrayOf("id", "name", "kind", "bytes_total", "sha256_hex"),
+            "status = 'streaming'", null, null, null, "id DESC", "1",
+        )
+        cur.use {
+            if (!it.moveToFirst()) return null
+            return OpenArtifact(
+                id = it.getLong(0),
+                name = it.getString(1),
+                kind = it.getString(2),
+                bytesTotal = it.getLong(3),
+                sha256Hex = if (it.isNull(4)) null else it.getString(4),
+            )
+        }
+    }
+
+    data class OpenArtifact(
+        val id: Long,
+        val name: String,
+        val kind: String,
+        val bytesTotal: Long,
+        val sha256Hex: String?,
+    )
+
+    /** Running hash of every persisted segment of [artifactId] (Layer-D verify). */
+    @Synchronized
+    fun artifactRunningSha256(artifactId: Long): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val cur = openAndReady().query(
+            "artifact_segments", arrayOf("content"),
+            "artifact_id = ?", arrayOf(artifactId.toString()),
+            null, null, "seq ASC",
+        )
+        cur.use {
+            while (it.moveToNext()) {
+                digest.update(it.getString(0).toByteArray(Charsets.UTF_8))
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /** Next segment seq for [artifactId] (0 when empty). */
+    @Synchronized
+    fun nextSegmentSeq(artifactId: Long): Int {
+        val cur = openAndReady().query(
+            "artifact_segments", arrayOf("MAX(seq)"),
+            "artifact_id = ?", arrayOf(artifactId.toString()),
+            null, null, null,
+        )
+        cur.use {
+            return if (it.moveToFirst() && !it.isNull(0)) it.getInt(0) + 1 else 0
+        }
+    }
+
+    /** Sum of segment bytes for [artifactId]. */
+    @Synchronized
+    fun artifactSegmentBytes(artifactId: Long): Long {
+        val cur = openAndReady().query(
+            "artifact_segments", arrayOf("COALESCE(SUM(byte_count), 0)"),
+            "artifact_id = ?", arrayOf(artifactId.toString()),
+            null, null, null,
+        )
+        cur.use {
+            return if (it.moveToFirst()) it.getLong(0) else 0L
+        }
+    }
+
     /** Stored (bytes_total, sha256_hex) of a finished artifact. */
     @Synchronized
     fun artifactSummary(artifactId: Long): Pair<Long, String?>? {

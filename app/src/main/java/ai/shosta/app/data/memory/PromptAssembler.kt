@@ -52,7 +52,6 @@ class PromptAssembler(
 
     companion object {
         const val PROACTIVE_COMPACT_AT = 0.75f
-        const val PROACTIVE_TARGET = 0.70f
 
         /** Memory budget: nCtx/8, clamped to [128, 1024] tokens. */
         fun memoryBudget(nCtx: Int): Int = (nCtx / 8).coerceIn(128, 1024)

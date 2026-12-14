@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import ai.shosta.app.ui.markdown.MarkdownContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
@@ -248,6 +249,8 @@ fun InputBar(
     generating: Boolean,
     onSend: (String) -> Unit,
     onStop: () -> Unit,
+    canContinue: Boolean = false,
+    onContinueTask: () -> Unit = {},
 ) {
     var text by rememberSaveable { mutableStateOf("") }
 
@@ -256,6 +259,19 @@ fun InputBar(
         shadowElevation = 8.dp,
         color = MaterialTheme.colorScheme.surface,
     ) {
+        Column {
+        if (canContinue && !generating) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onContinueTask) {
+                    Text("Continue task", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
         Row(
             Modifier
                 .fillMaxWidth()
@@ -303,6 +319,7 @@ fun InputBar(
                     )
                 }
             }
+        }
         }
     }
 }

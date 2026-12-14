@@ -1,5 +1,8 @@
 package ai.shosta.app.chat
 
+import ai.shosta.app.data.archive.ArtifactContinuation
+import ai.shosta.app.data.archive.ArtifactStore
+import ai.shosta.app.data.archive.CodeBlockTracker
 import ai.shosta.app.data.archive.TranscriptDb
 import ai.shosta.app.data.memory.PromptAssembler
 import ai.shosta.app.data.memory.PromptTooLongException
@@ -40,6 +43,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         /** P5-B: minimum gap between visible UI updates (~11 Hz), decoupled from token rate. */
         const val PUBLISH_INTERVAL_MS = 90L
+
+        /** Plan 004: code blocks smaller than this are not archived as artifacts. */
+        const val MIN_ARTIFACT_CHARS = 120
     }
 
     private val idSeq = AtomicLong(0)
@@ -49,8 +55,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
     // Plan 004 layer C: compact persistent working memory (SQLite task_state).
     private val memoryStore by lazy { WorkingMemoryStore(archive) }
+    private val artifactStore by lazy { ArtifactStore(archive) }
     private var memoryTaskId: Long? = null
     private var memory: WorkingMemory = WorkingMemory()
+    private var artifactSeq = 0
+    private var lastTurnHitLimit = false
+
+    /** Plan 004 phase 4: DB-derived hint that an artifact is still open (cold-start safe). */
+    @Volatile
+    private var openArtifactHint = false
+
+    // Plan 004 phase 4: explicit "Continue task" affordance.
+    private val _canContinue = MutableStateFlow(false)
+    val canContinue: StateFlow<Boolean> = _canContinue.asStateFlow()
 
     /** Persist one message; returns its durable archive id (or a fresh UI-only id on failure). */
     private suspend fun archiveInsert(role: Role, text: String, finalized: Boolean): Long =
@@ -82,6 +99,54 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val msg = ChatMessage(if (id >= 0) id else idSeq.incrementAndGet(), role, text)
         append(msg)
         return msg
+    }
+
+    private fun refreshCanContinue() {
+        val last = _messages.value.lastOrNull()
+        _canContinue.value = !_generating.value && last?.role == Role.ASSISTANT &&
+            (lastTurnHitLimit ||
+                memory.nextAction.isNotEmpty() ||
+                memory.artifacts.any { it.contains("status=streaming") } ||
+                openArtifactHint)
+    }
+
+    private fun extForLanguage(lang: String): String = when (lang.lowercase()) {
+        "html",
+        "htm" -> "html"; "css" -> "css"; "javascript", "js" -> "js"; "typescript", "ts" -> "ts"
+        "python", "py" -> "py"; "kotlin", "kt" -> "kt"; "java" -> "java"; "json" -> "json"
+        "markdown", "md" -> "md"; "bash", "sh", "shell" -> "sh"; "cpp", "c++" -> "cpp"
+        "c" -> "c"; "xml" -> "xml"; "yaml", "yml" -> "yml"; "sql" -> "sql"; else -> "txt"
+    }
+
+    /** Persist a completed (or interrupted) code block as an exact-bytes artifact. */
+    private suspend fun recordArtifact(block: CodeBlockTracker.Block) {
+        if (block.code.length < MIN_ARTIFACT_CHARS) return
+        val taskId = memoryTaskId ?: return
+        artifactSeq += 1
+        val lang = block.language.ifEmpty { "text" }
+        val name = "snippet-$artifactSeq." + extForLanguage(lang)
+        val artifactId = withContext(Dispatchers.IO) {
+            artifactStore.beginInTask(taskId, name, lang)
+        }
+        withContext(Dispatchers.IO) { artifactStore.appendSegment(artifactId, block.code) }
+        val byteCount = block.code.toByteArray(Charsets.UTF_8).size
+        if (block.closed) {
+            openArtifactHint = false
+            val summary = withContext(Dispatchers.IO) { artifactStore.finish(artifactId) }
+            memory = memory
+                .withArtifactState(
+                    "$artifactId $name (${summary.totalBytes} bytes, sha256:${summary.sha256Hex.take(12)}…) status=complete",
+                )
+                .withCompletedStep("artifact $name: ${summary.totalBytes} bytes")
+        } else {
+            // Interrupted block: artifact stays 'streaming' so Continue can resume it.
+            openArtifactHint = true
+            memory = memory.withArtifactState(
+                "$artifactId $name ($byteCount bytes so far) status=streaming",
+            )
+        }
+        withContext(Dispatchers.IO) { memoryStore.save(taskId, memory) }
+        Log.i("ShostaArchive", "artifact recorded id=$artifactId name=$name bytes=$byteCount closed=${block.closed}")
     }
 
     private val _messages = MutableStateFlow<List<ChatMessage>>(emptyList())
@@ -136,7 +201,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
                     "Restored $interrupted interrupted response(s) from the local archive."))
             }
-            Log.i("ShostaArchive", "restored ${msgs.size} messages (interrupted=$interrupted)")
+            // Cold start: re-attach to the persisted working memory and note
+            // whether an artifact is still open, so the Continue affordance
+            // survives process death.
+            runCatching { memoryStore.peekChatTask() }.getOrNull()?.let { (id, mem) ->
+                memoryTaskId = id
+                memory = mem
+            }
+            openArtifactHint = runCatching { archive.latestOpenArtifact() != null }.getOrDefault(false)
+            refreshCanContinue()
+            Log.i("ShostaArchive", "restored ${msgs.size} messages (interrupted=$interrupted, openArtifact=$openArtifactHint)")
         }
     }
 
@@ -153,6 +227,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val text = userText.trim()
         if (text.isEmpty() || _generating.value) return
         if (!LlamaEngine.isModelLoaded) return
+        lastTurnHitLimit = false
 
         _generating.value = true
 
@@ -166,6 +241,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             append(ChatMessage(if (userDbId >= 0) userDbId else idSeq.incrementAndGet(), Role.USER, text))
             append(ChatMessage(aiId, Role.ASSISTANT, "", streaming = true))
             val builder = StringBuilder()
+            val codeTracker = CodeBlockTracker()
             var lastPublishMs = 0L
             var publishes = 0
             var firstTextMs = -1L
@@ -195,6 +271,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     assembleOnce(1f)
                 } catch (e: PromptTooLongException) {
                     archiveFinalize(aiDbId, "(prompt exceeded the context window)")
+                    updateLast { msg ->
+                        msg.copy(text = "(prompt exceeded the context window)", streaming = false, role = Role.ERROR)
+                    }
                     appendNote(Role.ERROR,
                         "That message alone exceeds the $nCtx-token context window. " +
                             "Shorten it, or raise the context length in Settings.")
@@ -241,6 +320,10 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     if (step.text.isNotEmpty()) {
                         builder.append(step.text)
+                        // Layer D: capture complete code blocks as exact-bytes artifacts.
+                        for (block in codeTracker.feed(step.text)) {
+                            recordArtifact(block)
+                        }
                         // plan-004: first-token timestamp BEFORE publish
                         // quantization - the earliest moment any text exists.
                         if (firstTokenObservedMs < 0) {
@@ -294,18 +377,29 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                         if (step.aborted) {
                             appendNote(Role.INFO, "Generation stopped.")
+                            memory = memory.withNextAction("resume from the exact cut-off point (user stopped generation)")
+                            memoryTaskId?.let { id ->
+                                withContext(Dispatchers.IO) { memoryStore.save(id, memory) }
+                            }
                             break
                         }
                         if (step.done) {
                             val finalStats = LlamaEngine.stats()
                             if (finalStats.contextExhausted) {
+                                lastTurnHitLimit = true
+                                memory = memory.withNextAction(
+                                    "resume from the exact cut-off point (the context window filled during the answer)")
+                                memoryTaskId?.let { id ->
+                                    withContext(Dispatchers.IO) { memoryStore.save(id, memory) }
+                                }
                                 appendNote(Role.INFO,
-                                    "Context window full (${finalStats.kvPositions} tokens) - the response was preserved. " +
-                                        "Start a new chat, raise the context length in Settings, or send \"continue\".")
+                                    "Context window full (${finalStats.kvPositions} tokens) - the response was preserved " +
+                                        "and its exact bytes are archived. Tap \"Continue task\" to resume.")
                             }
                             break
                         }
                 }
+                codeTracker.finish()?.let { block -> recordArtifact(block) }
 
                 // P5-D: user-visible streaming latency, separated from native
                 // inference speed (which the engine logs as ShostaEngine lines).
@@ -346,6 +440,205 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _generating.value = false
                 generationJob = null
+                refreshCanContinue()
+            }
+        }
+    }
+
+    /**
+     * Plan 004 phase 4: explicit "Continue task" affordance. Continues the
+     * interrupted work from the EXACT cut-off point: the archived open
+     * artifact's running SHA-256 + trailing bytes are injected into the
+     * prompt so the model resumes the artifact instead of restarting it.
+     * Never discards or mutates archived bytes; the archive is append-only.
+     */
+    fun continueTask() {
+        if (_generating.value) return
+        if (!LlamaEngine.isModelLoaded) return
+        lastTurnHitLimit = false
+        _generating.value = true
+
+        generationJob = viewModelScope.launch(Dispatchers.Default) {
+            val resume = withContext(Dispatchers.IO) { artifactStore.latestOpenArtifact(tailChars = 600) }
+            val resumeArtifactId = resume?.artifactId
+            if (memory.nextAction.isEmpty() && resume == null &&
+                memory.artifacts.none { it.contains("status=streaming") }
+            ) {
+                appendNote(Role.INFO, "Nothing to resume.")
+                openArtifactHint = false
+                _generating.value = false
+                refreshCanContinue()
+                return@launch
+            }
+            // Visible, archived user turn: the resume request itself is part
+            // of the transcript (never an invisible system side-channel).
+            val userText = "Continue the task from where you left off."
+            val userDbId = archiveInsert(Role.USER, userText, finalized = true)
+            val aiDbId = archiveInsert(Role.ASSISTANT, "", finalized = false)
+            val aiId = if (aiDbId >= 0) aiDbId else idSeq.incrementAndGet()
+            append(ChatMessage(if (userDbId >= 0) userDbId else idSeq.incrementAndGet(), Role.USER, userText))
+            append(ChatMessage(aiId, Role.ASSISTANT, "", streaming = true))
+
+            val builder = StringBuilder()
+            var lastPublishMs = 0L
+            var publishes = 0
+            var firstTextMs = -1L
+            var firstTokenObservedMs = -1L
+            val startMs = SystemClock.uptimeMillis()
+            try {
+                if (memoryTaskId == null) {
+                    val (id, mem) = withContext(Dispatchers.IO) { memoryStore.loadOrCreateChatTask() }
+                    memoryTaskId = id
+                    memory = mem
+                }
+                // Deterministic memory update: the resume point itself is the next action.
+                memory = memory.withNextAction(
+                    "finish the interrupted artifact (id=${resumeArtifactId ?: "unknown"}) and then the response",
+                )
+
+                val nCtx = LlamaEngine.contextSize().let { if (it > 0) it else 2048 }
+                val assembler = PromptAssembler({ t -> LlamaEngine.countTokens(t) }, nCtx)
+
+                val rawHistory = modelHistory()
+                // Byte-exact anchor for the cut-off point: the persisted open
+                // artifact's tail when there is one, otherwise the tail of the
+                // interrupted assistant message from the transcript.
+                val lastAssistantTail = _messages.value
+                    .lastOrNull { it.role == Role.ASSISTANT && it.text.isNotEmpty() }?.text?.takeLast(600) ?: ""
+                val anchor = resume?.tail ?: lastAssistantTail
+                val resumeContext = buildString {
+                    append("The previous response was cut off. ")
+                    if (resume != null) {
+                        append("Artifact ${resume.artifactId} \"${resume.name}\" persisted so far: ")
+                        append("${resume.bytesTotal} bytes, running sha256=${resume.sha256Hex}.\n")
+                    }
+                    if (anchor.isNotEmpty()) {
+                        append("The final ${anchor.length} bytes are exactly:\n")
+                        append("<<<CUTOFF_TAIL\n")
+                        append(anchor)
+                        append("\nCUTOFF_TAIL>>>\n")
+                    }
+                    if (memory.completedSteps.isNotEmpty()) {
+                        append("Working memory says the completed steps are: ")
+                        append(memory.completedSteps.joinToString("; "))
+                        append(".\n")
+                    }
+                    append("Resume by outputting ONLY the continuation, starting with the very next ")
+                    append("character after the tail above. Do not repeat earlier bytes, do not restate ")
+                    append("the plan, and do not start a new artifact.")
+                }
+                // The resume context rides as an extra user turn at the tail of
+                // history so the model sees the exact byte anchor last.
+                val assembly = assembler.assemble(
+                    memory,
+                    rawHistory + listOf("user" to resumeContext),
+                    reserveMultiplier = 2f,
+                )
+                withContext(Dispatchers.IO) { LlamaEngine.clearContext("prompt_compaction") }
+                memory = assembly.memory
+                withContext(Dispatchers.IO) { memoryTaskId?.let { memoryStore.save(it, memory) } }
+
+                try {
+                    withContext(Dispatchers.IO) { LlamaEngine.startTurn(assembly.messages) }
+                } catch (e: ShostaEngineException) {
+                    if (e.message?.contains("CONTEXT_OVERFLOW") == true) {
+                        withContext(Dispatchers.IO) { LlamaEngine.clearContext("prompt_compaction") }
+                        withContext(Dispatchers.IO) { LlamaEngine.startTurn(assembly.messages) }
+                    } else {
+                        throw e
+                    }
+                }
+
+                while (isActive) {
+                    val step = withContext(Dispatchers.IO) {
+                        LlamaEngine.generateBatch(BATCH_MAX_TOKENS, BATCH_MAX_MS)
+                    }
+                    if (step.text.isNotEmpty()) {
+                        builder.append(step.text)
+                        if (firstTokenObservedMs < 0) {
+                            firstTokenObservedMs = SystemClock.uptimeMillis() - startMs
+                        }
+                    }
+                    val terminal = step.done || step.aborted
+                    val nowMs = SystemClock.uptimeMillis()
+                    if (terminal || nowMs - lastPublishMs >= PUBLISH_INTERVAL_MS) {
+                        lastPublishMs = nowMs
+                        publishes++
+                        if (firstTextMs < 0 && builder.isNotEmpty()) firstTextMs = nowMs - startMs
+                        archiveUpdateText(aiDbId, builder.toString())
+                        if (terminal) {
+                            val stats = LlamaEngine.stats()
+                            val finalText = if (builder.isEmpty() && step.aborted) {
+                                "(stopped before any output)"
+                            } else {
+                                builder.toString()
+                            }
+                            archiveFinalize(aiDbId, finalText)
+                            // Layer D: fold the continuation bytes into the SAME
+                            // artifact. Exact bytes are append-only; sha256 is
+                            // recomputed from the segments. On abort the artifact
+                            // stays open so the next Continue resumes from the
+                            // new tail.
+                            if (resumeArtifactId != null) {
+                                // Strip the RAW model bytes only - never the UI
+                                // placeholder text ("(stopped before any output)").
+                                val continuation = ArtifactContinuation.strip(builder.toString())
+                                if (continuation.isNotEmpty()) {
+                                    withContext(Dispatchers.IO) {
+                                        artifactStore.appendBytesToOpenArtifact(resumeArtifactId, continuation)
+                                    }
+                                }
+                                if (step.done) {
+                                    withContext(Dispatchers.IO) { artifactStore.completeOpenArtifact(resumeArtifactId) }
+                                    openArtifactHint = false
+                                    memory = memory.withNextAction("")
+                                } else {
+                                    memory = memory.withNextAction(
+                                        "resume from the exact cut-off point (user stopped generation)")
+                                }
+                                memoryTaskId?.let { id ->
+                                    withContext(Dispatchers.IO) { memoryStore.save(id, memory) }
+                                }
+                                Log.i("ShostaArchive", "resume artifact $resumeArtifactId appendedBytes=${continuation.length} done=${step.done}")
+                            }
+                            updateLast { msg -> msg.copy(text = finalText, streaming = false) }
+                        } else {
+                            updateLast { it.copy(text = builder.toString(), streaming = true) }
+                        }
+                    }
+                    if (step.aborted) {
+                        appendNote(Role.INFO, "Generation stopped.")
+                        break
+                    }
+                    if (step.done) break
+                }
+                Log.i("ShostaUI",
+                    "resume turn: publishes=$publishes firstTokenObservedMs=$firstTokenObservedMs " +
+                        "firstTextMs=$firstTextMs totalMs=${SystemClock.uptimeMillis() - startMs}")
+            } catch (e: ShostaEngineException) {
+                val message = e.message ?: "resume failed"
+                val kept = builder.toString()
+                archiveFinalize(aiDbId, if (kept.isNotEmpty()) kept else message)
+                updateLast { msg ->
+                    if (kept.isNotEmpty()) msg.copy(text = kept, streaming = false)
+                    else msg.copy(text = message, streaming = false, role = Role.ERROR)
+                }
+                if (kept.isNotEmpty()) appendNote(Role.ERROR, "Resume failed partway: $message")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val message = e.message ?: "unexpected error"
+                val kept = builder.toString()
+                archiveFinalize(aiDbId, if (kept.isNotEmpty()) kept else message)
+                updateLast { msg ->
+                    if (kept.isNotEmpty()) msg.copy(text = kept, streaming = false)
+                    else msg.copy(text = message, streaming = false, role = Role.ERROR)
+                }
+                if (kept.isNotEmpty()) appendNote(Role.ERROR, "Resume failed partway: $message")
+            } finally {
+                _generating.value = false
+                generationJob = null
+                refreshCanContinue()
             }
         }
     }
@@ -376,6 +669,9 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 _generating.value = false
                 memory = WorkingMemory()
                 memoryTaskId = null
+                lastTurnHitLimit = false
+                openArtifactHint = false
+                _canContinue.value = false
                 appendNote(Role.INFO, "Conversation cleared.")
                 onCleared()
             }

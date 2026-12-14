@@ -60,6 +60,7 @@ fun MainScreen(
     val state by modelVm.state.asComposeState()
     val messages by chatVm.messages.asComposeState()
     val generating by chatVm.generating.asComposeState()
+    val canContinue by chatVm.canContinue.asComposeState()
 
     var setupDialogVisible by rememberSaveable { mutableStateOf(true) }
     var settingsVisible by rememberSaveable { mutableStateOf(false) }
@@ -114,6 +115,8 @@ fun MainScreen(
                         generating = generating,
                         onSend = { chatVm.send(it) },
                         onStop = { chatVm.stop() },
+                        canContinue = canContinue,
+                        onContinueTask = { chatVm.continueTask() },
                     )
                 }
             },

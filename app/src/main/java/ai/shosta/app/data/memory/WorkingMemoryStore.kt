@@ -27,6 +27,15 @@ class WorkingMemoryStore(private val db: TranscriptDb) {
         return id to WorkingMemory()
     }
 
+    /** Active chat task's memory WITHOUT creating one; null when none exists. */
+    @Synchronized
+    fun peekChatTask(): Pair<Long, WorkingMemory>? {
+        val id = db.findActiveTask("chat") ?: return null
+        val json = db.loadTaskState(id) ?: return id to WorkingMemory()
+        val mem = runCatching { WorkingMemory.deserialize(json) }.getOrNull() ?: WorkingMemory()
+        return id to mem
+    }
+
     @Synchronized
     fun save(taskId: Long, memory: WorkingMemory) {
         db.upsertTaskState(taskId, memory.serialize())
