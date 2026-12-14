@@ -486,7 +486,9 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                 appendLine("Reused from context: ${st.reusedTokens} tokens" +
                     if (st.fullReprefill) " (full re-prefill this turn)" else "")
             }
-            appendLine("First token: ${if (st.firstTokenMs >= 0) "${st.firstTokenMs} ms" else "n/a"}")
+            appendLine("First token (incl. template+tokenize): ${if (st.firstTokenMs >= 0) "${st.firstTokenMs} ms" else "n/a"}")
+            appendLine("  of which chat template: ${st.templateMs} ms, tokenization: ${st.tokenizeMs} ms")
+            appendLine("KV resets so far this session (epoch): ${st.kvEpoch}")
             append("Context used: ${st.kvPositions} tokens")
         }
     }

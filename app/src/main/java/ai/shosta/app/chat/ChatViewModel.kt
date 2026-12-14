@@ -83,6 +83,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var lastPublishMs = 0L
             var publishes = 0
             var firstTextMs = -1L
+            var firstTokenObservedMs = -1L
             val startMs = SystemClock.uptimeMillis()
             try {
                 // history includes the fresh user message (appended above)
@@ -102,7 +103,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     val step = withContext(Dispatchers.IO) {
                         LlamaEngine.generateBatch(BATCH_MAX_TOKENS, BATCH_MAX_MS)
                     }
-                    if (step.text.isNotEmpty()) builder.append(step.text)
+                    if (step.text.isNotEmpty()) {
+                        builder.append(step.text)
+                        // plan-004: first-token timestamp BEFORE publish
+                        // quantization - the earliest moment any text exists.
+                        if (firstTokenObservedMs < 0) {
+                            firstTokenObservedMs = SystemClock.uptimeMillis() - startMs
+                        }
+                    }
                     val terminal = step.done || step.aborted
 
                     // P5-B: publish at most ~11 visible updates/second,
@@ -165,8 +173,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 // inference speed (which the engine logs as ShostaEngine lines).
                 Log.i(
                     "ShostaUI",
-                    "turn: publishes=$publishes firstTextMs=$firstTextMs " +
-                        "totalMs=${SystemClock.uptimeMillis() - startMs}"
+                    "turn: publishes=$publishes firstTokenObservedMs=$firstTokenObservedMs " +
+                        "firstTextMs=$firstTextMs totalMs=${SystemClock.uptimeMillis() - startMs}"
                 )
             } catch (e: ShostaEngineException) {
                 val message = e.message ?: "generation failed"

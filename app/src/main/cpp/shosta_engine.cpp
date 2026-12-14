@@ -305,6 +305,23 @@ std::string Engine::gpu_probe_line() {
     return s;
 }
 
+// Plan 004 phase 1: single funnel for EVERY native KV/state reset. Any path
+// that clears the KV/recurrent state must go through here so the epoch bumps
+// and the reset is attributable in the log (KVTRACE) - silent resets are how
+// KV-reuse regressions hide.
+void Engine::reset_kv_state(const char *reason) {
+    const size_t before = state_tokens_.size();
+    if (mem_) llama_memory_clear(mem_, true);
+    state_tokens_.clear();
+    pending_.clear();
+    pending_off_ = 0;
+    n_pos_ = 0;
+    kv_epoch_++;
+    kv_dirty_ = false;
+    SHOSTA_LOGI("KVTRACE kv-reset: epoch=%lld reason=%s state_tokens_before=%zu",
+                (long long)kv_epoch_, reason ? reason : "?", before);
+}
+
 TurnResult Engine::start_turn(const std::vector<Message> &history, std::string *err) {
     TurnResult r = do_start_turn(history, /*allow_trim=*/true, err);
     return r;
@@ -317,6 +334,13 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
         return TurnResult::ERROR;
     };
 
+    // Plan 004 phase 1: TTFT must include template + tokenize + prefill, so
+    // the turn clock starts AT FUNCTION ENTRY - before the chat template is
+    // rendered, not after (the old position excluded everything up to the
+    // sampler and understated first_token_ms).
+    const int64_t t_fn_start = now_us();
+    t_turn_start_us_ = t_fn_start;
+
     if (!ctx_ || !model_ || !tmpls_) return fail("model not loaded");
     if (history.empty()) return fail("empty conversation history");
 
@@ -324,10 +348,7 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     // recurrent state may contain partial data that no longer matches our
     // bookkeeping. Reset before doing anything else.
     if (kv_dirty_) {
-        llama_memory_clear(mem_, true);
-        state_tokens_.clear();
-        n_pos_ = 0;
-        kv_dirty_ = false;
+        reset_kv_state("kv_dirty_recovery");
     }
 
     // Render the full history through the model's embedded jinja chat template.
@@ -347,7 +368,10 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     // Pinned at load time - see session_now_ in the header (E3 item 3).
     inputs.now = session_now_;
 
+    const int64_t t_before_template = now_us();
     common_chat_params cp = common_chat_templates_apply(tmpls_, inputs);
+    const int64_t t_template_done = now_us();
+    stats_.template_ms = (t_template_done - t_before_template) / 1000;
     const std::string prompt = cp.prompt.str();
     if (prompt.empty()) return fail("chat template produced an empty prompt");
 
@@ -362,6 +386,7 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
                        toks.data(), ntok, /*add_special=*/false, /*parse_special=*/true) < 0) {
         return fail("tokenization failed");
     }
+    stats_.tokenize_ms = (now_us() - t_template_done) / 1000;
 
     // Incremental multi-turn: reuse everything already present in the
     // KV/recurrent state and decode only the new token suffix.
@@ -376,27 +401,28 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
         // direction every llama_memory implementation supports (recurrent
         // memories cannot remove arbitrary interior ranges). If the memory
         // refuses the partial trim, fall back to a full re-prefill.
-        SHOSTA_LOGI("KV state diverges from rendered history at token %zu/%zu - trimming suffix and re-prefilling only the delta",
-                    k, toks.size());
+        SHOSTA_LOGI("KVTRACE kv-diverge: epoch=%lld diverge_at=%zu rendered=%zu state_before=%zu action=trim-suffix",
+                    (long long)kv_epoch_, k, toks.size(), state_tokens_.size());
         if (llama_memory_seq_rm(mem_, /*seq_id=*/0, (llama_pos)k, /*p1=*/-1)) {
             // state_tokens_[k..] and their positions are gone; keep the prefix.
             state_tokens_.resize(k);
             n_pos_ = (int64_t)k;
             full_reprefill = (k == 0);
+            SHOSTA_LOGI("KVTRACE kv-trim-suffix: epoch=%lld kept_prefix=%zu", (long long)kv_epoch_, k);
         } else {
-            SHOSTA_LOGW("partial KV trim unsupported - full re-prefill (%d tokens)", (int)toks.size());
-            llama_memory_clear(mem_, true);
-            state_tokens_.clear();
-            n_pos_ = 0;
+            SHOSTA_LOGW("KVTRACE kv-trim-refused: epoch=%lld fallback=full-clear (%d tokens)",
+                        (long long)kv_epoch_, (int)toks.size());
+            reset_kv_state("kv_trim_refused");
             k = 0;
             full_reprefill = true;
         }
     }
 
     const int64_t to_prefill = (int64_t)(toks.size() - k);
-    SHOSTA_LOGI("turn start: history=%zu rendered_tokens=%d new_tokens=%lld reuse=%zu kv_pos=%lld ctx=%d",
-                history.size(), (int)toks.size(), (long long)to_prefill, k,
-                (long long)n_pos_, params_.n_ctx);
+    stats_.kv_epoch = kv_epoch_;
+    SHOSTA_LOGI("KVTRACE turn-start: epoch=%lld history=%zu rendered_tokens=%d new_tokens=%lld reuse=%zu kv_pos=%lld ctx=%d template_ms=%lld tokenize_ms=%lld",
+                (long long)kv_epoch_, history.size(), (int)toks.size(), (long long)to_prefill, k,
+                (long long)n_pos_, params_.n_ctx, (long long)stats_.template_ms, (long long)stats_.tokenize_ms);
     if (n_pos_ + to_prefill + 8 > (int64_t)params_.n_ctx) {
         if (!allow_trim) {
             return fail("message is too long for the " + std::to_string(params_.n_ctx)
@@ -404,11 +430,9 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
         }
         // Auto-trim: keep only the newest user message so the user never
         // loses what they just typed.
-        SHOSTA_LOGW("context window full - trimming conversation to the latest user message");
-        llama_memory_clear(mem_, true);
-        state_tokens_.clear();
-        n_pos_ = 0;
-        kv_dirty_ = false;
+        SHOSTA_LOGW("KVTRACE context-overflow: epoch=%lld rendered_tokens=%lld n_ctx=%d - trimming to latest user message",
+                    (long long)kv_epoch_, (long long)(n_pos_ + to_prefill), params_.n_ctx);
+        reset_kv_state("context_overflow");
 
         std::vector<Message> trimmed_hist;
         for (auto it = history.rbegin(); it != history.rend(); ++it) {
@@ -456,7 +480,7 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     stats_.new_tokens = to_prefill;
     stats_.reused_tokens = (int64_t)k;
     stats_.full_reprefill = full_reprefill;
-    t_turn_start_us_ = now_us();
+    // t_turn_start_us_ was pinned at function entry (plan-004 phase 1).
     t_prefill_end_us_ = 0;
     t_first_token_us_ = 0;
     t_prefill_start_us_ = 0;
@@ -494,6 +518,9 @@ std::u16string Engine::step_once(bool *done, bool *aborted, std::string *err) {
         stats_.tokens_per_second =
             stats_.seconds > 0.0 ? stats_.tokens_generated / stats_.seconds : 0.0;
         stats_.kv_positions = n_pos_;
+        SHOSTA_LOGI("KVTRACE turn-end: epoch=%lld kv_pos=%lld generated=%d full_reprefill=%d",
+                    (long long)kv_epoch_, (long long)n_pos_, stats_.tokens_generated,
+                    stats_.full_reprefill ? 1 : 0);
         SHOSTA_LOGI("turn finished: %d tokens in %.2fs (%.2f tok/s) | prompt: new=%lld reuse=%lld prefill=%lldms (%.1f tok/s) rePrefill=%d",
                     stats_.tokens_generated, stats_.seconds, stats_.tokens_per_second,
                     (long long)stats_.new_tokens, (long long)stats_.reused_tokens,
@@ -706,20 +733,15 @@ bool Engine::set_threads(int n_threads, int n_threads_batch) {
     return true;
 }
 
-void Engine::clear_context() {
+void Engine::clear_context(const char *reason) {
     if (sampler_) {
         llama_sampler_free(sampler_);
         sampler_ = nullptr;
     }
-    if (mem_) llama_memory_clear(mem_, true);
-    state_tokens_.clear();
-    pending_.clear();
-    pending_off_ = 0;
-    n_pos_ = 0;
+    reset_kv_state(reason ? reason : "user_clear");
     turn_active_ = false;
     just_sampled_ = false;
     just_sampled_tok_ = -1;
-    kv_dirty_ = false;
     utf8_dec_.reset();
 }
 

@@ -83,6 +83,10 @@ struct GenerationStats {
     double  prefill_tps     = 0.0;   // prompt-processing throughput (new_tokens / prefill_ms)
     bool    full_reprefill  = false; // true when the state diverged and everything was re-prefilled
     bool    context_exhausted = false; // true when the turn ended because the context window filled up
+    // --- plan-004 phase-1 instrumentation (send -> first visible char) ---
+    int64_t template_ms   = 0;      // chat-template render time (before tokenization)
+    int64_t tokenize_ms   = 0;      // tokenization time
+    int64_t kv_epoch      = 0;      // increments on EVERY native KV/state reset (see KVTRACE logs)
 };
 
 // Result codes for start_turn().
@@ -147,7 +151,7 @@ public:
     int active_threads_batch() const { return params_.n_threads_batch; }
 
     // Frees KV + recurrent state; next start_turn() re-prefills from scratch.
-    void clear_context();
+    void clear_context(const char *reason = "user_clear");
 
     // Releases every native resource (model, context, fds).
     void unload();
@@ -212,6 +216,11 @@ private:
 
     // stats
     GenerationStats stats_;
+    // Plan 004 phase 1: incremented on every native KV/state reset. Logged as
+    // part of every KVTRACE line; a change of epoch between turns proves a
+    // state reset happened (and on which path) instead of KV reuse.
+    int64_t kv_epoch_    = 0;
+    void reset_kv_state(const char *reason);   // clear KV + bookkeeping + epoch bump + log
     int64_t t_turn_start_us_  = 0;
     int64_t t_prefill_end_us_ = 0;
     int64_t t_first_token_us_ = 0;

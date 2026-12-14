@@ -333,13 +333,17 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeSystemInfo(JNIEnv *env, jobject) {
 
 JNIEXPORT jdoubleArray JNICALL
 Java_ai_shosta_app_engine_LlamaEngine_nativeStats(JNIEnv *env, jobject, jlong handle) {
-    // 12 doubles: [0] tokens [1] seconds [2] tok/s [3] first_token_ms
-    //             [4] prompt_tokens [5] kv_positions
-    //             [6] new_tokens [7] reused_tokens [8] prefill_ms
-    //             [9] prefill_tps [10] full_reprefill(0/1) [11] context_exhausted(0/1)
-    jdoubleArray out = env->NewDoubleArray(12);
+    // 15 doubles: [0] tokens [1] seconds [2] tok/s [3] first_token_ms
+    //              [4] prompt_tokens [5] kv_positions
+    //              [6] new_tokens [7] reused_tokens [8] prefill_ms
+    //              [9] prefill_tps [10] full_reprefill(0/1) [11] context_exhausted(0/1)
+    //              [12] template_ms [13] tokenize_ms [14] kv_epoch
+    // first_token_ms (plan-004): measured from do_start_turn() ENTRY, i.e.
+    // includes chat-template render + tokenization + prefill - the native
+    // half of send->first-token. Kotlin adds its own dispatch overhead.
+    jdoubleArray out = env->NewDoubleArray(15);
     if (!out) return nullptr;
-    jdouble values[12] = {0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0};
+    jdouble values[15] = {0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     if (eng(handle)) {
         const shosta::GenerationStats s = eng(handle)->stats();
         values[0]  = s.tokens_generated;
@@ -354,8 +358,11 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeStats(JNIEnv *env, jobject, jlong ha
         values[9]  = (double)s.prefill_tps;
         values[10] = s.full_reprefill ? 1.0 : 0.0;
         values[11] = s.context_exhausted ? 1.0 : 0.0;
+        values[12] = (double)s.template_ms;
+        values[13] = (double)s.tokenize_ms;
+        values[14] = (double)s.kv_epoch;
     }
-    env->SetDoubleArrayRegion(out, 0, 12, values);
+    env->SetDoubleArrayRegion(out, 0, 15, values);
     return out;
 }
 

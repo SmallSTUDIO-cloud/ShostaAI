@@ -81,6 +81,12 @@ data class GenStats(
     val fullReprefill: Boolean = false,
     /** True when the turn ended because the context window filled up (partial answer preserved). */
     val contextExhausted: Boolean = false,
+    /** Chat-template render time in milliseconds (plan-004: part of true TTFT). */
+    val templateMs: Long = 0,
+    /** Tokenization time in milliseconds (plan-004: part of true TTFT). */
+    val tokenizeMs: Long = 0,
+    /** Native KV/state reset counter; a change between turns proves a reset (plan-004). */
+    val kvEpoch: Long = 0,
 )
 
 /**
@@ -274,6 +280,9 @@ object LlamaEngine {
             prefillTokensPerSecond = if (v.size > 9) v[9] else 0.0,
             fullReprefill = v.size > 10 && v[10] >= 0.5,
             contextExhausted = v.size > 11 && v[11] >= 0.5,
+            templateMs = if (v.size > 12) v[12].toLong() else 0,
+            tokenizeMs = if (v.size > 13) v[13].toLong() else 0,
+            kvEpoch = if (v.size > 14) v[14].toLong() else 0,
         )
     }
 
