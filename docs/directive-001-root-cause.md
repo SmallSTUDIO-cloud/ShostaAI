@@ -151,34 +151,78 @@ prefix. Device check: benchmark A2 must print `reused from KV: > 0` (and
   23,860,109 B), 0 failure annotations. CI green ≠ device validation:
   §7 remains mandatory on the M02s.
 
-## 7. Device validation protocol (no PC/ADB)
+## 7. Device validation protocol (no PC/ADB) — the 15-test matrix
 
-1. Install this build (same APK lineage, offline install).
-2. Open the model, send exactly these ten prompts in one chat:
-   1. "Write a Python function that validates IPv4 addresses."
-   2. "Now handle CIDR notation too."
-   3. "Add docstrings."
-   4. "What is the time complexity?"
-   5. "Rewrite it iteratively instead of recursively."
-   6. "Now optimize for readability."
-   7. "Add tests for it."
-   8. "Explain the tests."
-   9. "Make the error messages user friendly."
-   10. "Summarize what the function does in two sentences."
-3. For every reply, check the stats line; then Settings → Diagnostics:
-   - tap **Refresh readout** after turn 1, 5, 10 — note first token,
-     prompt new/reused/prefill tok/s, generation tok/s, epoch;
-   - tap **Export diagnostics (no ADB needed)** → share to e.g. Notes/files;
-   - tap **Run in-app benchmark** once — it also clears engine KV; export again.
-4. Also cover: interrupted generation (Stop mid-reply) → Continue task →
-   verify artifact resume; long HTML generation (>512 tokens) → reaches EOS or
-   context-full with the "Continue task" note; Clear conversation → first
-   message again (expect full prefill, epoch+1); airplane-mode
-   chat; thermal readout during the 10-turn run; UI streaming stays at ~11 Hz.
-5. Acceptance: A2-style turns show `reused from KV: > 0`; no
-   `FULL RE-PREFILL` markers after turn 1 (unless the reply re-encoded
-   differently — the stats line and KVTRACE logs will say which); RSS stable
-   across the run; no crash; offline only.
+Everything below runs on the M02s with this build; the only export path is
+**Settings → Diagnostics → Export diagnostics (no ADB needed)**, which
+produces a plain-text readout (RSS decomposition, per-turn stats, load
+time, annotations for KV reuse, NEON/CPU feature line) you can share to any
+app. **Run in-app benchmark** produces the machine-sized numbers for TTFT,
+prefill tok/s, reused tokens and decode tok/s per suite prompt.
+
+### 7.1 The 15 tests
+
+| # | Test | Steps | Pass when |
+|---|---|---|---|
+| 1 | First-prompt TTFT | Send "Write a Python function that validates IPv4 addresses." as the FIRST message after loading the model | Stats line shows `first token N ms`; N shrinks vs the pre-fix build (same prompt/device) |
+| 2 | Follow-up TTFT | Immediately after #1, send "Now handle CIDR notation too." | `first token` far below #1's; prefill shows `reused > 0` or `new_tokens` ≈ suffix size |
+| 3 | Ten consecutive turns | Send the ten prompts in §7.2 in one chat | No `FULL RE-PREFILL` markers from turn 2 on; RSS stable; epoch climbs only on explicit resets |
+| 4 | Long conversation | Keep the same chat past ~1500 tokens total; watch for context-full | Compaction note appears (or context-exhausted PATH fires) — never silent truncation; reply continues after "Continue task" |
+| 5 | Long HTML generation | "Write a single self-contained HTML page (~500 lines) for a bakery landing site" | >512-token output streams fully; code-block artifact captured (exact bytes) or an unterminated block stays `streaming`; "Continue task" finishes it |
+| 6 | Interrupted generation | Stop mid-reply at ~2 sentences | Bubble keeps partial text; note "Generation stopped."; archive sealed with `(stopped...)` handling; no crash |
+| 7 | Continue after interruption | Tap "Continue task" after #6 | Model resumes from the cut-off (byte-anchored); does NOT restart; artifact bytes appended exactly |
+| 8 | Continue after app restart | Force-stop the app after #6, relaunch, tap "Continue task" | Resume still works from the persisted open artifact; no data fabricated; stats line marks the new turn |
+| 9 | Compaction | Use a small context (512) in Settings, fill past it | Older turns dropped with the visible "Prompt compacted…" note; never silent data loss; request still completes |
+| 10 | KV reuse | Any of #2/#3 | `reused from KV: > 0` in benchmark A2 and on turns 2..10; `full re-prefill` absent |
+| 11 | ARMv7 NEON execution | Diagnostics export → system info | ABI line = armeabi-v7a (or arm64-v8a with NEON baseline); `/proc/cpuinfo` Features include `neon`; NEON-built native lib loads (CI armv7 proof is not proof of execution) |
+| 12 | Thread scaling | Re-run benchmark with Settings → Threads = 1, then 2, 3, 4 | tok/s per setting recorded; no blind increase; prefill expected to scale better than decode |
+| 13 | Memory stability | Run tests #3 and #5 back-to-back, refresh Diagnostics each turn | RssAnon/RssFile steady (no monotone climb); VmHWM sane; no LMK kill |
+| 14 | Thermal | Watch temperature readout during #3/#5 | No thermal shutdown; frequency readout consistent with load (if readable); no throttling crash |
+| 15 | UI streaming responsiveness | During #1/#3/#5 watch the stream | ~11 Hz publish cadence; Stop works within one token; no jank freeze; scroll/code blocks render during streaming |
+
+### 7.2 Fixed ten-turn battery (test #3)
+
+Send these in one chat, nothing else:
+
+1. "Write a Python function that validates IPv4 addresses."
+2. "Now handle CIDR notation too."
+3. "Add docstrings."
+4. "What is the time complexity?"
+5. "Rewrite it iteratively instead of recursively."
+6. "Now optimize for readability."
+7. "Add tests for it."
+8. "Explain the tests."
+9. "Make the error messages user friendly."
+10. "Summarize what the function does in two sentences."
+
+### 7.3 Procedure
+
+1. Install this build (offline in-place install).
+2. Load the model once; note `model loaded in N s` from Diagnostics.
+3. Run the ten prompts; refresh Diagnostics after turns 1, 5, 10 — note
+   first token, prompt new/reused/prefill tok/s, generation tok/s, KV epoch.
+4. Tap **Export diagnostics** and share the file to Notes (or any app) —
+   this is the raw evidence.
+5. Tap **Run in-app benchmark** once; export again. The benchmark clears
+   engine KV afterwards; chat text is untouched.
+6. Acceptance: no regression vs the pre-fix build on tests #5–#9, #13–#15;
+   tests #1–#3, #10, #12 improve measurably; nothing marked "pass" on CI
+   evidence alone.
+
+### 7.4 What would prove/disprove the fixes (decision rules)
+
+- Turn ≥2 `first token` stays ≈ full-re-prefill time → freeze ineffective or
+  the assistant reply re-encodes differently at the seam (logcat tag
+  `ShostaEngine`, `KVTRACE kv-trim-refused`; not in the export — with no
+  logcat access, the `FULL RE-PREFILL` marker in the benchmark report is the
+  signal instead) → capture exports and open a follow-up (candidate: bounded
+  `n_rs_seq` experiment, A/B-measured on device only).
+- `reused from KV: 0` with `full re-prefill` from turn 2 → the frozen prefix
+  is NOT reaching the engine intact; compare the exported diagnostics
+  epoch/kv positions against expectations.
+- Prefill tok/s ≪ 2.8 across threads → the bottleneck is not the reuse
+  mechanism at all; treat as memory-bandwidth/clock/thermal case for
+  `scripts/perf/cpu-sampling.sh`.
 
 ## 8. Phase status
 
