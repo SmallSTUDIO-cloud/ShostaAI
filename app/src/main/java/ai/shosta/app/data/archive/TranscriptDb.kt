@@ -143,12 +143,19 @@ class TranscriptDb private constructor(context: Context) :
     }
 
     /**
-     * Copy the most recent SEALED session back into the live view (as NEW
-     * rows; the sealed originals are kept, never modified). Returns how many
-     * messages were restored (0 = nothing to restore). Used by the Settings
-     * "Restore previous chat" action: sealing happens implicitly when a chat
-     * is cleared, and until this existed the sealed history was retained on
-     * disk but unreachable from the UI - which reads as "history lost".
+     * Move the most recent SEALED session back into the live view by
+     * clearing its seal flag (an UPDATE, never a copy/delete: every byte
+     * of the archived conversation survives). Returns how many messages
+     * were restored (0 = nothing to restore). Used by the Settings
+     * "Restore previous chat" action: sealing happens implicitly when a
+     * chat is cleared, and until this existed the sealed history was
+     * retained on disk but unreachable from the UI - which reads as
+     * "history lost".
+     *
+     * Move semantics are deliberate: an earlier copy-based implementation
+     * duplicated the session on every tap. Peeling sessions off the sealed
+     * stack keeps the action idempotent - each tap surfaces the next older
+     * closed chat instead of cloning the same one.
      */
     @Synchronized
     fun restoreLatestSealedSession(): Int {
@@ -158,15 +165,11 @@ class TranscriptDb private constructor(context: Context) :
             null,
         ).use { cur -> if (cur.moveToFirst() && !cur.isNull(0)) cur.getLong(0) else -1L }
         if (latestSealed <= 0) return 0
-        val (beforeLive, _) = countsForReport()
-        db.execSQL(
-            "INSERT INTO transcript_messages(role, text, created_ms, finalized, sealed_ms) " +
-                "SELECT role, text, ?, finalized, NULL FROM transcript_messages " +
-                "WHERE sealed_ms = ? ORDER BY id",
-            arrayOf(System.currentTimeMillis(), latestSealed),
+        val v = ContentValues().apply { putNull("sealed_ms") }
+        return db.update(
+            "transcript_messages", v,
+            "sealed_ms = ?", arrayOf(latestSealed.toString()),
         )
-        val (afterLive, _) = countsForReport()
-        return afterLive - beforeLive
     }
 
     @Synchronized

@@ -323,9 +323,12 @@ device (§7 matrix extended with the new tests below).
 10. **Threads ceiling 4→8 in Settings** (default unchanged at 4; for
     on-device A/B only — no perf claim).
 11. **"Restore previous closed chat"** (Settings → Conversation): sealed
-    archive rows are copied back as NEW live rows, the frozen prefix is
+    archive rows are moved back to live by clearing their seal flag
+    (UPDATE, never copy/delete), the frozen prefix is
     rebuilt, KV cleared (`archive_restore`) — previously sealed history was
-    retained on disk but unreachable, reading as data loss.
+    retained on disk but unreachable, reading as data loss. (An earlier
+    copy-based restore duplicated the session on every tap; fixed before
+    release — peel semantics, each tap surfaces the next older chat.)
 
 ## B. Hypotheses (NOT yet distinguished on device — do not confuse with §A)
 

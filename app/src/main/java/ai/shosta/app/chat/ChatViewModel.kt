@@ -582,6 +582,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 appendNote(Role.INFO, "Nothing to resume.")
                 openArtifactHint = false
                 _generating.value = false
+                GenerationService.stop(app)
                 refreshCanContinue()
                 return@launch
             }
@@ -892,8 +893,9 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /**
      * Manual restore of the most recent CLOSED (sealed) chat into the live
-     * transcript. Sealed rows are copied as NEW rows (append-only archive);
-     * the model-visible history is rebuilt from the restored transcript and
+     * transcript. Sealed rows are moved back to live by clearing their seal
+     * flag (an UPDATE, never a copy/delete; bytes survive); the
+     * model-visible history is rebuilt from the restored transcript and
      * the native KV state is cleared so the next turn actually continues
      * the restored conversation.
      */
@@ -923,6 +925,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     fun clearConversation(onCleared: () -> Unit = {}) {
         generationJob?.cancel()
         LlamaEngine.abort()
+        GenerationService.stop(app)
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
@@ -950,5 +953,15 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 onCleared()
             }
         }
+    }
+
+    override fun onCleared() {
+        // The ViewModel can be destroyed mid-generation (process teardown /
+        // task removal). Stop the foreground service so no ongoing
+        // notification is left behind for a generation that is over. The
+        // archive already holds the partial stream for the next launch.
+        LlamaEngine.abort()
+        GenerationService.stop(app)
+        super.onCleared()
     }
 }
