@@ -76,6 +76,7 @@ fun MarkdownContent(
         // selection container so taps reach it even while a selection is
         // active, and only the code text itself is selectable.
         var proseRun = mutableListOf<Block>()
+        @Composable
         fun flushProseRun() {
             if (proseRun.isEmpty()) return
             val run = proseRun
