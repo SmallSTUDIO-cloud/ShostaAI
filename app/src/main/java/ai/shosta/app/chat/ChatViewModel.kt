@@ -46,6 +46,37 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
 
         /** Plan 004: code blocks smaller than this are not archived as artifacts. */
         const val MIN_ARTIFACT_CHARS = 120
+
+        /** Directive Phase 8: decode cap per benchmark answer (bounds total runtime). */
+        const val BENCH_MAX_TOKENS = 64
+
+        /** Fixed prefill-heavy passage for the in-app benchmark (offline, no assets). */
+        const val BENCH_LONG_PASSAGE =
+            "The following is an excerpt of a technical report about " +
+            "compiler optimization pipelines. Modern compilers apply hundreds " +
+            "of deterministic rewrite passes to a program's intermediate " +
+            "representation before any machine code is emitted. Each pass is " +
+            "required to preserve the observable semantics of the program, " +
+            "which is what makes whole-program optimization safe to apply " +
+            "even in the presence of aliasing, undefined behavior, and " +
+            "concurrency. The passes are usually grouped into canonicalization, " +
+            "inlining decisions, loop transformations, vectorization, register " +
+            "allocation, and instruction scheduling. Vectorization in particular " +
+            "depends on dependence analysis being precise enough to prove that " +
+            "consecutive loop iterations do not carry dependencies that would " +
+            "make a widened load or store unsafe. When the analysis cannot " +
+            "prove independence, the compiler either emits runtime checks with " +
+            "a scalar fallback version of the loop, or it declines to vectorize " +
+            "altogether. Instruction scheduling reorders the chosen instructions " +
+            "to hide pipeline latencies while respecting the target's execution " +
+            "hazards and the register pressure budget. Register allocation " +
+            "maps the virtual registers of the intermediate representation onto " +
+            "the physical register file of the target architecture, spilling to " +
+            "the stack when the live set at a program point exceeds the number " +
+            "of allocatable registers. Static single assignment form is what " +
+            "allows sparse analyses to run with near linear complexity, and " +
+            "most production compilers keep large parts of their pipeline in " +
+            "SSA form for that reason."
     }
 
     private val idSeq = AtomicLong(0)
@@ -60,6 +91,23 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var memory: WorkingMemory = WorkingMemory()
     private var artifactSeq = 0
     private var lastTurnHitLimit = false
+
+    // Directive (root-cause, first-token latency): the exact assembled message
+    // list sent to the native engine on the previous turn, frozen verbatim.
+    // The next turn's prompt is built by EXTENDING this prefix (the chat
+    // template renders message boundaries as atomic special tokens, so the
+    // frozen bytes re-tokenize identically), which is what lets the native
+    // incremental-KV path skip re-prefilling the whole conversation. The raw
+    // display transcript is NOT a usable prefix: the previous turn's inline
+    // working-memory block lived in what was then the latest user message and
+    // rebuilding from raw text makes the rendered prompt diverge every turn.
+    private var promptPrefix: List<Pair<String, String>> = emptyList()
+
+    /** memory.render() fingerprint as of the last assembled send (null before the first). */
+    private var lastEmbeddedMemoryFingerprint: String? = null
+
+    /** Working-memory fingerprint; the inline block is re-sent only when this changes. */
+    private fun memoryFingerprint(m: WorkingMemory): String = m.render()
 
     /** Plan 004 phase 4: DB-derived hint that an artifact is still open (cold-start safe). */
     @Volatile
@@ -214,11 +262,6 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun modelHistory(): List<Pair<String, String>> =
-        _messages.value
-            .filter { it.role == Role.USER || (it.role == Role.ASSISTANT && !it.streaming) }
-            .map { it.role.name.lowercase() to it.text }
-
     /**
      * Sends [userText] as the next user turn and streams the model's reply.
      * No-op while a generation is running or when the text is blank.
@@ -260,12 +303,19 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     .withConstraintsFrom(text)
                     .withDecisionFrom(text)
 
-                val rawHistory = modelHistory()
+                // Fold the working-memory block inline ONLY when the memory
+                // changed since the last embed (unchanged memory is already in
+                // the frozen prompt prefix and re-sending it would just
+                // destabilize the prefix), or when it is the first send.
+                val embedMemory = lastEmbeddedMemoryFingerprint == null ||
+                    lastEmbeddedMemoryFingerprint != memoryFingerprint(memory)
+                val history = promptPrefix + ("user" to text)
                 val nCtx = LlamaEngine.contextSize().let { if (it > 0) it else 2048 }
                 val assembler = PromptAssembler({ t -> LlamaEngine.countTokens(t) }, nCtx)
 
                 fun assembleOnce(multiplier: Float) =
-                    assembler.assemble(memory, rawHistory, reserveMultiplier = multiplier)
+                    assembler.assemble(memory, history, reserveMultiplier = multiplier,
+                        embedMemory = embedMemory)
 
                 var assembly = try {
                     assembleOnce(1f)
@@ -399,6 +449,18 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                             break
                         }
                 }
+                // Directive (root-cause fix for first-token latency): freeze
+                // the exact message list that was assembled for this turn,
+                // extended by the assistant reply, so the NEXT turn's prompt
+                // re-emits these bytes verbatim (a prefix extension the native
+                // incremental-KV path can reuse) instead of rebuilding from
+                // the raw transcript (which diverged every turn).
+                promptPrefix = if (builder.isNotEmpty()) {
+                    assembly.messages + ("assistant" to builder.toString())
+                } else {
+                    assembly.messages
+                }
+                lastEmbeddedMemoryFingerprint = memoryFingerprint(assembly.memory)
                 codeTracker.finish()?.let { block -> recordArtifact(block) }
 
                 // P5-D: user-visible streaming latency, separated from native
@@ -499,7 +561,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 val nCtx = LlamaEngine.contextSize().let { if (it > 0) it else 2048 }
                 val assembler = PromptAssembler({ t -> LlamaEngine.countTokens(t) }, nCtx)
 
-                val rawHistory = modelHistory()
+                val history = promptPrefix
                 // Byte-exact anchor for the cut-off point: the persisted open
                 // artifact's tail when there is one, otherwise the tail of the
                 // interrupted assistant message from the transcript.
@@ -528,11 +590,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     append("the plan, and do not start a new artifact.")
                 }
                 // The resume context rides as an extra user turn at the tail of
-                // history so the model sees the exact byte anchor last.
+                // history so the model sees the exact byte anchor last. The
+                // memory changed (nextAction was set above), so the block must
+                // be re-embedded explicitly.
                 val assembly = assembler.assemble(
                     memory,
-                    rawHistory + listOf("user" to resumeContext),
+                    history + listOf("user" to resumeContext),
                     reserveMultiplier = 2f,
+                    embedMemory = true,
                 )
                 withContext(Dispatchers.IO) { LlamaEngine.clearContext("prompt_compaction") }
                 memory = assembly.memory
@@ -612,6 +677,15 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     if (step.done) break
                 }
+                // Freeze the assembled prefix exactly as in send() so the
+                // following turn remains a prefix extension (see MEMORY note
+                // at the promptPrefix declaration).
+                promptPrefix = if (builder.isNotEmpty()) {
+                    assembly.messages + ("assistant" to builder.toString())
+                } else {
+                    assembly.messages
+                }
+                lastEmbeddedMemoryFingerprint = memoryFingerprint(assembly.memory)
                 Log.i("ShostaUI",
                     "resume turn: publishes=$publishes firstTokenObservedMs=$firstTokenObservedMs " +
                         "firstTextMs=$firstTextMs totalMs=${SystemClock.uptimeMillis() - startMs}")
@@ -643,6 +717,105 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Directive Phase 8: in-app benchmark. No PC/ADB required - runs a
+    // fixed offline prompt suite through the SAME engine, template and KV
+    // path as a normal chat, captures the native per-turn stats, and exposes
+    // a shareable report via Settings > Diagnostics. Touches NO chat messages,
+    // NO archive and NO working memory. The engine KV state is cleared before
+    // and after the run, so the next chat turn simply re-prefills once.
+    // ------------------------------------------------------------------
+
+    private val _benchmarkRunning = MutableStateFlow(false)
+    val benchmarkRunning: StateFlow<Boolean> = _benchmarkRunning.asStateFlow()
+
+    private val _benchmarkReport = MutableStateFlow<String?>(null)
+    val benchmarkReport: StateFlow<String?> = _benchmarkReport.asStateFlow()
+
+    fun runBenchmark() {
+        if (_generating.value || _benchmarkRunning.value) return
+        if (!LlamaEngine.isModelLoaded) return
+        generationJob = viewModelScope.launch(Dispatchers.Default) {
+            _benchmarkRunning.value = true
+            _benchmarkReport.value = null
+            _generating.value = true // block concurrent chat sends for the duration
+            fun fmt(v: Double): String = String.format("%.2f", v)
+            // Returns null when the user aborted mid-turn (Stop button): the
+            // benchmark stops early instead of charging ahead into more turns
+            // with a dirty KV state.
+            suspend fun runBenchTurn(out: StringBuilder, label: String,
+                                     historyIn: List<Pair<String, String>>,
+                                     userText: String): List<Pair<String, String>>? {
+                val history = historyIn + ("user" to userText)
+                withContext(Dispatchers.IO) { LlamaEngine.startTurn(history) }
+                val sb = StringBuilder()
+                var capCounter = 0
+                var aborted = false
+                while (isActive) {
+                    val step = withContext(Dispatchers.IO) {
+                        LlamaEngine.generateBatch(BATCH_MAX_TOKENS, BATCH_MAX_MS)
+                    }
+                    if (step.text.isNotEmpty()) sb.append(step.text)
+                    capCounter += BATCH_MAX_TOKENS
+                    if (step.done || step.aborted || capCounter >= BENCH_MAX_TOKENS) {
+                        aborted = step.aborted
+                        break
+                    }
+                }
+                if (!isActive) aborted = true // job cancelled (e.g. conversation cleared) - report honestly
+                val st = LlamaEngine.stats()
+                out.appendLine(label + if (aborted) "  [ABORTED BY USER]" else "")
+                out.appendLine("  first token        : ${if (st.firstTokenMs >= 0) "${st.firstTokenMs} ms" else "n/a"}" +
+                    " (template ${st.templateMs} ms, tokenize ${st.tokenizeMs} ms)")
+                out.appendLine("  prompt             : ${st.newTokens} new tokens in ${st.prefillMs} ms" +
+                    (if (st.prefillTokensPerSecond > 0) " (${fmt(st.prefillTokensPerSecond)} tok/s)" else ""))
+                out.appendLine("  reused from KV     : ${st.reusedTokens} tokens" +
+                    if (st.fullReprefill) " - FULL RE-PREFILL" else "")
+                out.appendLine("  generated          : ${st.tokens} tokens in ${fmt(st.seconds)} s" +
+                    (if (st.tokensPerSecond > 0) " (${fmt(st.tokensPerSecond)} tok/s)" else ""))
+                out.appendLine()
+                if (aborted) return null
+                return history + ("assistant" to sb.toString())
+            }
+            try {
+                val report = buildString {
+                    appendLine("Shosta AI in-app benchmark (fixed offline prompt suite)")
+                    appendLine("decode cap: $BENCH_MAX_TOKENS tokens/answer - same engine/template/KV path as chat")
+                    appendLine()
+                    withContext(Dispatchers.IO) { LlamaEngine.clearContext("benchmark") }
+                    var aborted = false
+                    var history = runBenchTurn(this, "A1. decode-heavy (short prompt)", emptyList(),
+                        "Write a Python function that validates IPv4 addresses.")
+                    if (history == null) {
+                        aborted = true
+                    } else {
+                        history = runBenchTurn(this, "A2. follow-up (expect reused > 0)", history,
+                            "Now handle CIDR notation too.")
+                        if (history == null) aborted = true
+                    }
+                    if (!aborted) {
+                        withContext(Dispatchers.IO) { LlamaEngine.clearContext("benchmark") }
+                        runBenchTurn(this, "B1. prefill-heavy (long passage)", emptyList(),
+                            BENCH_LONG_PASSAGE + "\nSummarize the passage in two sentences.")
+                    }
+                    withContext(Dispatchers.IO) { LlamaEngine.clearContext("benchmark") }
+                    appendLine("KV state cleared after the run; chat text is untouched.")
+                }
+                _benchmarkReport.value = report.trim()
+            } catch (e: ShostaEngineException) {
+                _benchmarkReport.value = "benchmark failed: ${e.message ?: "unknown engine error"}"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                _benchmarkReport.value = "benchmark failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                _generating.value = false
+                _benchmarkRunning.value = false
+                generationJob = null
+            }
+        }
+    }
+
     /** Stops the running generation (safe from the UI thread). */
     fun stop() {
         LlamaEngine.abort()
@@ -669,6 +842,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 _generating.value = false
                 memory = WorkingMemory()
                 memoryTaskId = null
+                promptPrefix = emptyList()
+                lastEmbeddedMemoryFingerprint = null
                 lastTurnHitLimit = false
                 openArtifactHint = false
                 _canContinue.value = false

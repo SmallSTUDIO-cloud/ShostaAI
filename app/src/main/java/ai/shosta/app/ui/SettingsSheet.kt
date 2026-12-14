@@ -1,6 +1,7 @@
 package ai.shosta.app.ui
 
 import ai.shosta.app.ModelConfig
+import ai.shosta.app.chat.ChatViewModel
 import ai.shosta.app.download.humanBytes
 import ai.shosta.app.viewmodel.ModelManagerViewModel
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +26,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -35,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
@@ -49,13 +52,17 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun SettingsSheet(
     vm: ModelManagerViewModel,
+    chatVm: ChatViewModel,
     onDismiss: () -> Unit,
     onPickFolder: () -> Unit,
     onPickModelFile: () -> Unit,
 ) {
     val state by vm.state.asComposeState()
     val settings by vm.settings.asComposeState()
+    val benchRunning by chatVm.benchmarkRunning.asComposeState()
+    val benchReport by chatVm.benchmarkReport.asComposeState()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val context = LocalContext.current
 
     // Diagnostics are computed when the sheet opens (and on demand).
     var diagNonce by rememberSaveable { mutableStateOf(0) }
@@ -212,6 +219,44 @@ fun SettingsSheet(
                 onClick = { diagNonce++ },
                 enabled = state.isModelLoaded,
             ) { Text("Refresh readout") }
+            // No PC/ADB required: the full diagnostic readout goes through the
+            // standard Android share sheet (e-mail, files, messaging, ...).
+            TextButton(
+                onClick = {
+                    val body = buildString {
+                        appendLine("Shosta AI diagnostics - ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss").format(java.util.Date())}")
+                        appendLine()
+                        appendLine(diagnostics)
+                        benchReport?.let {
+                            appendLine()
+                            appendLine(it)
+                        }
+                        appendLine()
+                        append(vm.systemInfoText())
+                    }
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Shosta AI diagnostics")
+                        putExtra(Intent.EXTRA_TEXT, body)
+                    }
+                    context.startActivity(Intent.createChooser(sendIntent, "Export diagnostics"))
+                },
+            ) { Text("Export diagnostics (no ADB needed)") }
+            // Directive Phase 8: in-app benchmark (fixed offline prompt suite,
+            // clears engine KV state, chat text is untouched).
+            TextButton(
+                onClick = { chatVm.runBenchmark() },
+                enabled = !benchRunning && state.isModelLoaded,
+            ) { Text(if (benchRunning) "Benchmark running..." else "Run in-app benchmark") }
+            benchReport?.let { report ->
+                Surface2 {
+                    Text(
+                        report,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             val sysInfo = remember(diagNonce) { vm.systemInfoText() }
             Text(
                 sysInfo,

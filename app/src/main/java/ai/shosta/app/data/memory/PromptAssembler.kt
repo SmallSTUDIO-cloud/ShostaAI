@@ -14,20 +14,25 @@ package ai.shosta.app.data.memory
  *     message is ALWAYS included or the assembly fails loudly.
  *
  * KV-prefix-stability rule (important): the working-memory block is embedded
- * INLINE in the LATEST user message only, behind a fence. Older turns are
- * re-emitted byte-identically every turn, so the assembled prompt of turn
- * N+1 is the assembled prompt of turn N plus appended turns — the native
- * incremental KV path (and the Phase 1 reuse accounting) is preserved.
- * (Earlier drafts put a system preamble at the head or before the last
- * turn; any of those invalidate the whole-history prefix whenever the
- * memory changes, forcing a full re-prefill every turn.)
+ * INLINE in the LATEST user message only, behind a fence. The caller freezes
+ * the exact assembled message list of every turn (it is a byte-stable prefix
+ * of the next turn's prompt, because the chat template re-renders message
+ * boundaries as atomic special tokens) and re-emits it verbatim; only the new
+ * user message (and optionally a fresh memory block in it) is appended. That
+ * keeps the assembled prompt of turn N+1 an EXTENSION of turn N's prompt, so
+ * the native incremental KV path can skip re-prefilling the whole history.
+ *
+ * Re-sending an UNCHANGED memory block in a new user message is pure cost:
+ * the model already saw it (frozen above) and the prefix must extend it
+ * byte-identically. Callers therefore pass [embedMemory]=false when the
+ * memory is unchanged since the last inline embed; the block is re-embedded
+ * only when it actually changed (or on the first non-empty memory), which
+ * keeps the inline block cheap AND prefix-stable.
  *
  * When messages had to be dropped to fit the budget, assembly sets
  * [Assembly.needsKvReset] — the caller MUST reset the native KV state
  * explicitly (logged, reason "prompt_compaction"), because the previous turn's
- * KV can no longer be a prefix of this prompt. When nothing was dropped,
- * assembly is byte-stable for unchanged input and the incremental KV path
- * stays in effect.
+ * KV can no longer be a prefix of this prompt.
  */
 class PromptAssembler(
     private val tokenCounter: (String) -> Int,
@@ -79,7 +84,15 @@ class PromptAssembler(
      *
      * @param memory the current Layer-C state (compacted in-place if needed)
      * @param history the FULL transcript (USER/ASSISTANT, chronological),
-     *   INCLUDING the latest user message as the last element.
+     *   INCLUDING the latest user message as the last element. The caller
+     *   passes the frozen assembled prefix of the previous turns here, never
+     *   the raw display transcript rebuilt from scratch — see the class docs.
+     * @param reserveMultiplier >1 shrinks the transcript budget (used by the
+     *   CONTEXT_OVERFLOW retry).
+     * @param embedMemory when false, the working-memory block is NOT embedded
+     *   inline (memory budget 0, transcript gets the room). The caller uses
+     *   this when the memory is unchanged since the last inline embed, which
+     *   is what makes the prompt an exact prefix extension across turns.
      * @throws PromptTooLongException if even the latest user message cannot fit.
      */
     fun assemble(
@@ -87,6 +100,7 @@ class PromptAssembler(
         history: List<Pair<String, String>>,
         /** >1 shrinks the transcript budget (used by the CONTEXT_OVERFLOW retry). */
         reserveMultiplier: Float = 1f,
+        embedMemory: Boolean = true,
     ): Assembly {
         require(history.isNotEmpty()) { "empty history" }
         require(history.last().first == "user") { "history must end with the latest user message" }
@@ -95,8 +109,12 @@ class PromptAssembler(
         val memBudget = memoryBudget(nCtx)
 
         // 1) Compact the memory into its own budget first (deterministic).
+        //    When embedMemory=false the block is skipped entirely: the model
+        //    already holds this exact memory from earlier turns (frozen
+        //    prefix), so re-sending it would just break/ extend the prompt
+        //    without adding information.
         val compactedMemory = memory.compactToBudget(memBudget, tokenCounter)
-        val inlineBlock = if (compactedMemory.isEmpty()) "" else memoryInlineBlock(compactedMemory)
+        val inlineBlock = if (!embedMemory || compactedMemory.isEmpty()) "" else memoryInlineBlock(compactedMemory)
         val memoryTokens = if (inlineBlock.isEmpty()) 0 else tokenCounter(inlineBlock)
 
         val transcriptBudget = (nCtx - reserve - memoryTokens).coerceAtLeast(0)

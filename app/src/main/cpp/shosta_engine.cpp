@@ -337,9 +337,13 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     // Plan 004 phase 1: TTFT must include template + tokenize + prefill, so
     // the turn clock starts AT FUNCTION ENTRY - before the chat template is
     // rendered, not after (the old position excluded everything up to the
-    // sampler and understated first_token_ms).
+    // sampler and understated first_token_ms). The per-turn stats reset
+    // (directive Phase 7: template_ms/tokenize_ms/kv_epoch were assigned below
+    // and then ERASED by a `stats_ = GenerationStats{}` later in this
+    // function) is performed HERE, once, at entry.
     const int64_t t_fn_start = now_us();
     t_turn_start_us_ = t_fn_start;
+    stats_ = GenerationStats{};
 
     if (!ctx_ || !model_ || !tmpls_) return fail("model not loaded");
     if (history.empty()) return fail("empty conversation history");
@@ -459,7 +463,9 @@ TurnResult Engine::do_start_turn(const std::vector<Message> &history, bool allow
     just_sampled_ = false;
     just_sampled_tok_ = -1;
     abort_flag_.store(false);
-    stats_ = GenerationStats{};
+    // NB: stats_ was already reset at function entry (directive Phase 7 fix).
+    // Only the fields this turn owns are filled in here; the template/tokenize
+    // timings captured above survive.
     stats_.prompt_tokens = (int64_t)toks.size();
     stats_.kv_positions = n_pos_;
     stats_.new_tokens = to_prefill;

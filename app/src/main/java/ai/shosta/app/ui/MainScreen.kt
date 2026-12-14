@@ -184,6 +184,7 @@ fun MainScreen(
         if (settingsVisible) {
             SettingsSheet(
                 vm = modelVm,
+                chatVm = chatVm,
                 onDismiss = { settingsVisible = false },
                 onPickFolder = onPickFolder,
                 onPickModelFile = onPickModelFile,

@@ -66,6 +66,52 @@ class PromptAssemblerTest {
         assertFalse(turn2.needsKvReset)
     }
 
+
+    @Test
+    fun embedMemoryFalseOmitsFenceAndFreesTranscriptBudget() {
+        val mem = WorkingMemory(goal = "build bakery site")
+        val history = listOf("user" to "hello", "assistant" to "hi", "user" to "again")
+        val withBlock = PromptAssembler(::counter, nCtx).assemble(mem, history, embedMemory = true)
+        val withoutBlock = PromptAssembler(::counter, nCtx).assemble(mem, history, embedMemory = false)
+        assertTrue(withBlock.messages.last().second.contains(PromptAssembler.MEMORY_FENCE_OPEN))
+        assertFalse(withoutBlock.messages.last().second.contains(PromptAssembler.MEMORY_FENCE_OPEN))
+        assertEquals(0, withoutBlock.memoryTokens)
+        // Skipping the block frees budget for the transcript (or at least never shrinks it).
+        assertTrue(withoutBlock.promptTokens <= withBlock.promptTokens)
+    }
+
+    @Test
+    fun frozenAssemblerPrefixIsExactExtensionAcrossTurns() {
+        // Simulates the ChatViewModel freeze: turn 1 assembles with the fence,
+        // the result (plus the assistant reply) is the byte-identical prefix of
+        // turn 2's prompt when the memory is unchanged (embedMemory=false).
+        val mem = WorkingMemory(goal = "write a poem about rain")
+        val assembler = PromptAssembler(::counter, nCtx)
+        val turn1 = assembler.assemble(mem, listOf("user" to "write a poem about rain"))
+        val prefix = turn1.messages + ("assistant" to "rain falls soft")
+
+        val turn2 = assembler.assemble(mem, prefix + ("user" to "now longer"), embedMemory = false)
+        // prefix property: the first |prefix| messages are byte-identical.
+        assertEquals(prefix.size, turn2.messages.size - 1)
+        for (i in prefix.indices) {
+            assertEquals(prefix[i].first, turn2.messages[i].first)
+            assertEquals(prefix[i].second, turn2.messages[i].second)
+        }
+        assertEquals("user", turn2.messages.last().first)
+        assertEquals("now longer", turn2.messages.last().second) // no fence: memory unchanged
+        assertFalse(turn2.needsKvReset)
+
+        // A memory change re-embeds exactly once, in the newest message only,
+        // and the earlier frozen messages stay byte-identical.
+        val mem2 = mem.withConstraintsFrom("Always keep it under ten lines")
+        val turn3 = assembler.assemble(mem2, turn2.messages + ("user" to "sure, longer version"), embedMemory = true)
+        for (i in turn2.messages.indices) {
+            assertEquals(turn2.messages[i].first, turn3.messages[i].first)
+            assertEquals(turn2.messages[i].second, turn3.messages[i].second)
+        }
+        assertTrue(turn3.messages.last().second.contains(PromptAssembler.MEMORY_FENCE_OPEN))
+    }
+
     @Test
     fun dropsOldestFirstWhenBudgetExhausted() {
         // Force tiny budget by using a small nCtx.
