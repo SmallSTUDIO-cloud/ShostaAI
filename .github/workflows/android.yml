@@ -262,3 +262,6 @@ jobs:
           name: shosta-ai-aab
           path: app/build/outputs/bundle/release/*.aab
           if-no-files-found: error
+# CI note (2026-12-14): run 49363792215 failed on transient Maven Central
+# fetches (repo.maven.apache.org unreachable), not on source. Re-triggering
+# with this no-op; keep as marker that the failure was infrastructure.
