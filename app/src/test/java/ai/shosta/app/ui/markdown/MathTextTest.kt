@@ -119,6 +119,78 @@ class MathTextTest {
     }
 
     @Test
+    fun bareNumberInsideDollarsRenders() {
+        // The plan's acceptance case: $2$ must render as 2, not literal $2$.
+        assertEquals("2", MathText.render("\$2\$"))
+        assertEquals("the value is 3", MathText.render("the value is \$3\$"))
+        assertEquals("x = 4", MathText.render("x = \$4\$"))
+        assertEquals("1.5", MathText.render("\$1.5\$"))
+    }
+
+    @Test
+    fun singleIdentifierInsideDollarsRenders() {
+        assertEquals("x", MathText.render("\$x\$"))
+        assertEquals("let n be", MathText.render("let \$n\$ be"))
+        assertEquals("ab", MathText.render("\$ab\$"))
+        assertEquals("x₂", MathText.render("\$x_2\$"))
+    }
+
+    @Test
+    fun compactAlphanumericMathRenders() {
+        // No whitespace, mixed letters+digits, or operators: math run.
+        assertEquals("2x + 3", MathText.render("\$2x\$ + 3"))
+        assertEquals("2x = 0", MathText.render("\$2x = 0\$"))
+        assertEquals("n(n+1)/2", MathText.render("\$n(n+1)/2\$"))
+    }
+
+    @Test
+    fun currencyStillSurvivesPairedDollars() {
+        // multi-word body between paired dollars is not math
+        assertEquals("I have \$5 and \$10", MathText.render("I have \\\$5 and \\\$10"))
+        assertEquals("Pay \$20 then \$30 please", MathText.render("Pay \\\$20 then \\\$30 please"))
+        assertEquals("costs \$5 and \$10 total", MathText.render("costs \\\$5 and \\\$10 total"))
+    }
+
+    @Test
+    fun escapedDollarsNeverOpenMath() {
+        // \$ is an escaped dollar: renders as $ and never opens a math run.
+        assertEquals("price \$5 here", MathText.render("price \\\$5 here"))
+        assertEquals("a \$ b", MathText.render("a \\\$ b"))
+        assertEquals("\$x\$ costs \$5", MathText.render("\\\$x\\\$ costs \\\$5"))
+        assertEquals("\$x\$ costs x²", MathText.render("\\\$x\\\$ costs \$x^2\$"))
+    }
+
+    @Test
+    fun inlineMathParenDelimiters() {
+        assertEquals("x²", MathText.render("\\( x^2 \\)"))
+        assertEquals("π r²", MathText.render("\\(\\pi r^2\\)"))
+    }
+
+    @Test
+    fun inlineMathBracketDelimiters() {
+        assertEquals("x²", MathText.render("\\[ x^2 \\]"))
+        assertEquals("E = mc²", MathText.render("\\[E = mc^2\\]"))
+    }
+
+    @Test
+    fun displayMathDollarDelimiters() {
+        assertEquals("E = mc²", MathText.render("\$\$E = mc^2\$\$"))
+        assertEquals("x²\n+ y²", MathText.render("\$\$\nx^2\n+ y^2\n\$\$"))
+    }
+
+    @Test
+    fun displayMathInsideDollarPairsIsNotInlineMath() {
+        // $$...$$ must not be read as two empty inline-math runs
+        assertEquals("∑ᵢ₌₁ⁿ i = (n(n+1))⁄2", MathText.render("\$\$\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}\$\$"))
+    }
+
+    @Test
+    fun displayMathMultiLineMatrix() {
+        // Multi-line display math containing a matrix renders as one block
+        assertEquals("[a  b ; c  d]", MathText.render("\$\$\n\\begin{bmatrix} a & b \\\\\n c & d \\end{bmatrix}\n\$\$"))
+    }
+
+    @Test
     fun scientificNotationAndPercentUnchanged() {
         assertEquals("rate is 42.5% and 6.02e23 molecules",
             "rate is 42.5% and 6.02e23 molecules",

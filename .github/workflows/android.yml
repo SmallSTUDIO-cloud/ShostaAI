@@ -51,6 +51,7 @@ jobs:
           set -o pipefail
           ./gradlew --no-daemon --stacktrace \
             :app:testDebugUnitTest --tests "ai.shosta.app.ui.markdown.MarkdownParserTest" \
+            --tests "ai.shosta.app.ui.markdown.MathTextTest" \
             --tests "ai.shosta.app.data.archive.ArtifactLedgerTest" \
             --tests "ai.shosta.app.data.archive.CodeBlockTrackerTest" \
             --tests "ai.shosta.app.data.archive.ArtifactContinuationTest" \

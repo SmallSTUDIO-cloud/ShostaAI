@@ -23,11 +23,14 @@ package ai.shosta.app.ui.markdown
  *    subscripts (\sum_{i=1}), because the $...$ delimiters already
  *    disambiguate math from identifiers.
  *
- * Supported: $...$ inline math, \frac/\dfrac, \sqrt, ^{}/^x, _{}/_x, common
- * Greek and symbols (\pi \theta \sum \int \infty \neq \le \ge \approx
- * \times \cdot \pm \alpha..\omega \Delta \Sigma \Pi \Omega),
- * \begin{bmatrix}…\end{bmatrix} (single line), \text{}, spacing escapes,
- * \\{ \\} \\% \\& \\ \\. Nested \frac{}{} and matrices are not supported
+ * Supported: $...$ inline math (paired dollars render even without operators,
+ * while currency like "$5 and $10" survives), \( ... \) inline math,
+ * $$ ... $$ and \[ ... \] display math (multi-line), \frac/\dfrac, \sqrt,
+ * ^{}/^x, _{}/_x, common Greek and symbols (\pi \theta \sum \int \infty
+ * \neq \le \ge \approx \times \cdot \pm \alpha..\omega \Delta \Sigma
+ * \Pi \Omega), \begin{bmatrix}…\end{bmatrix} (single line), \text{},
+ * spacing escapes, \\{ \\} \\% \\& \\ \\. Escaped dollars (\$) never
+ * start a math run. Nested \frac{}{} and matrices are not supported
  * (left as literal LaTeX, never corrupted).
  */
 object MathText {
@@ -93,19 +96,84 @@ object MathText {
 
     private val INLINE_MATH = Regex("""\$([^$\n]{1,300})\$""")
 
+    private val DISPLAY_MATH_DOLLAR = Regex("""\$\$([^$]{1,8000})\$\$""", setOf(RegexOption.DOT_MATCHES_ALL))
+
+    private val DISPLAY_MATH_BRACKET = Regex("""\\\[([^\]]{1,4000})\\\]""", setOf(RegexOption.DOT_MATCHES_ALL))
+
+    private val INLINE_MATH_PAREN = Regex("""\\\(([^)]{1,1000})\\\)""")
+
+    /**
+     * Is the body of a paired $...$ run math (not currency)?
+     * Rules (first match wins):
+     *  1. contains a math indicator (operators, relations, \ commands...)
+     *  2. is a single identifier token (x, n, alpha) - variables
+     *  3. is a pure number - matches the pair "$2$" the product requires
+     *  4. contains NO whitespace and mixes alphanumerics with a math
+     *     operator (( ) + - * /) - compact expressions like $2*x$ without indicators
+     *
+     * Currency like "$5 and $10" has whitespace in the paired body and never
+     * matches rule 1-4, so it stays literal.
+     */
+    private fun isInlineMathBody(body: String): Boolean {
+        if (MATH_INDICATORS.containsMatchIn(body)) return true
+        val b = body.trim()
+        if (b.isEmpty() || b.length > 120) return false
+        if (Regex("""^[A-Za-z][A-Za-z0-9_]*$""").matches(b)) return true
+        if (Regex("""^-?\d+(\.\d+)?([eE][+-]?\d+)?$""").matches(b)) return true
+        if (b.none { it == ' ' || it == '\n' || it == '\t' } &&
+            Regex("""^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_^]+$""").matches(b)
+        ) {
+            return true // compact alphanumeric math like $2x$, $x2$
+        }
+        if (b.none { it == ' ' || it == '\n' || it == '\t' } &&
+            Regex("""[A-Za-z0-9]""").containsMatchIn(b) &&
+            Regex("""[()+*/-]""").containsMatchIn(b)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Render a (possibly multi-line) display-math body: strict.
+     * Bodies containing a matrix/environment are rendered as one block so
+     * the (DOT_MATCHES_ALL) matrix regex still applies; simple line-based
+     * equations render per line to keep multi-line equations readable.
+     */
+    private fun renderDisplayMath(body: String): String {
+        val trimmed = body.trim('\n')
+        return if (trimmed.contains("\\begin{")) {
+            renderInternal(trimmed, strict = true)
+        } else {
+            trimmed
+                .split('\n')
+                .joinToString("\n") { line ->
+                    val t = line.trim()
+                    if (t.isEmpty()) "" else renderInternal(t, strict = true)
+                }
+        }
+    }
+
     /** Public entry point: prose-mode rendering. */
     fun render(text: String): String = renderInternal(text, strict = false)
 
     private fun renderInternal(text: String, strict: Boolean): String {
         if (text.isEmpty()) return text
         var s = text
+        // Protect escaped dollars so they can never open a math run.
+        s = s.replace("\\$", "\uE000")
 
-        // 1) $...$ inline math: recursively render STRICT and drop the
-        //    delimiters. Only when the body contains a math indicator (so
-        //    "$5 and $10" currency survives untouched).
+        // 1a) Display math first (before inline rules can eat half of it).
+        s = DISPLAY_MATH_DOLLAR.replace(s) { m -> renderDisplayMath(m.groupValues[1]) }
+        s = DISPLAY_MATH_BRACKET.replace(s) { m -> renderDisplayMath(m.groupValues[1]) }
+        s = INLINE_MATH_PAREN.replace(s) { m -> renderInternal(m.groupValues[1].trim(), strict = true) }
+
+        // 1b) $...$ inline math: recursively render STRICT and drop the
+        //    delimiters when the body looks like math; currency text is left
+        //    byte-for-byte untouched.
         s = INLINE_MATH.replace(s) { m ->
             val body = m.groupValues[1]
-            if (MATH_INDICATORS.containsMatchIn(body)) renderInternal(body, strict = true) else m.value
+            if (isInlineMathBody(body)) renderInternal(body, strict = true) else m.value
         }
 
         // 2) Matrices -> single line: \begin{bmatrix} a & b \\ c & d \end{bmatrix}
@@ -149,6 +217,7 @@ object MathText {
         s = s.replace("\\,", " ").replace("\\;", " ").replace("\\:", " ").replace("\\!", "")
         for ((k, v) in ESCAPES) s = s.replace(k, v)
         s = s.replace("\\\\", "\\") // remaining double backslash -> single
+        s = s.replace("\uE000", "$")     // restore escaped dollars as literal $
 
         return s
     }
