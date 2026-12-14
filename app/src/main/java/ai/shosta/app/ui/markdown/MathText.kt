@@ -1,3 +1,5 @@
+package ai.shosta.app.ui.markdown
+
 /** Style classification for rendered segments (see [MathText.renderSegmented]). */
 enum class MathStyle {
     /** Normal body text (no math styling). */
@@ -9,8 +11,6 @@ enum class MathStyle {
 }
 
 data class MathSegment(val text: String, val style: MathStyle)
-
-package ai.shosta.app.ui.markdown
 
 /**
  * Best-effort LaTeX-lite → Unicode renderer for inline math text.
