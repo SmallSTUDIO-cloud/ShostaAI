@@ -1,7 +1,6 @@
 package ai.shosta.app
 
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -42,7 +41,7 @@ class DeclarationOrderGuardTest {
     @Test
     fun deviceProfileLazyIsDeclaredBeforeSettings() {
         val file = findModelManagerSource()
-            ?: fail("ModelManagerViewModel.kt not found from ${File(".").absolutePath} - cannot pin declaration order")
+            ?: throw AssertionError("ModelManagerViewModel.kt not found from ${File(".").absolutePath} - cannot pin declaration order")
         val src = readSource(file)
 
         val deviceProfile = src.indexOf("private val deviceProfileLazy")
@@ -65,7 +64,7 @@ class DeclarationOrderGuardTest {
     @Test
     fun currentSettingsHasDefensiveFallbacks() {
         val file = findModelManagerSource()
-            ?: fail("ModelManagerViewModel.kt not found")
+            ?: throw AssertionError("ModelManagerViewModel.kt not found")
         val src = readSource(file)
 
         // The defensive defaults (2048 ctx / 4 threads) keep <init> safe even if
