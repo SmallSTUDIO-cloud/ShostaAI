@@ -1,6 +1,7 @@
 package ai.shosta.app.ui
 
 import ai.shosta.app.R
+import android.util.Log
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
@@ -17,10 +18,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClickLabel
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -33,8 +39,14 @@ import kotlinx.coroutines.delay
  * The clipboard receives the raw, un-rendered source: exact indentation,
  * newlines and Unicode are preserved bit-for-bit (UTF-16 String copy).
  *
- * [onSurface] tint: assistant bubbles use their content color so the icon
- * stays legible on any bubble background.
+ * Plan 004 phase 6: the click path is now fully guarded and OBSERVABLE.
+ *  - Any exception from the clipboard write (e.g. binder
+ *    TransactionTooLargeException on very large answers) is caught, logged
+ *    under "ShostaCopy" with the byte size, and surfaced as a visible
+ *    "Copy failed" label - never silent, never a crash of the click handler.
+ *  - The button carries Role.Button semantics and a stable testTag so a
+ *    future Compose UI test (fake clipboard) can assert copy behavior
+ *    deterministically instead of relying on visual inspection.
  */
 @Composable
 fun CopyIconButton(
@@ -45,43 +57,64 @@ fun CopyIconButton(
     showLabel: Boolean = true,
 ) {
     val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
+    var state by remember { mutableStateOf(CopyState.Idle) }
 
-    LaunchedEffect(copied) {
-        if (copied) {
+    LaunchedEffect(state) {
+        if (state != CopyState.Idle) {
             delay(1600)
-            copied = false
+            state = CopyState.Idle
         }
     }
+
+    val label = when (state) {
+        CopyState.Idle -> "Copy"
+        CopyState.Copied -> "Copied!"
+        CopyState.Failed -> "Copy failed"
+    }
+    val color = if (state == CopyState.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
 
     Row(
         modifier = modifier
             .height(28.dp)
             .wrapContentSize(Alignment.CenterStart)
+            .semantics {
+                role = Role.Button
+                onClickLabel = contentDescription
+            }
+            .testTag("copy:$contentDescription")
             .clickable {
                 val text = copyText()
-                if (text.isNotEmpty()) {
+                if (text.isEmpty()) {
+                    Log.i("ShostaCopy", "copy ignored: empty text ($contentDescription)")
+                    return@clickable
+                }
+                try {
                     clipboard.setText(AnnotatedString(text))
-                    copied = true
+                    state = CopyState.Copied
+                    Log.i("ShostaCopy", "copied ${text.toByteArray(Charsets.UTF_8).size} bytes ($contentDescription)")
+                } catch (e: Exception) {
+                    state = CopyState.Failed
+                    Log.w("ShostaCopy", "clipboard.setText failed; bytes=${text.toByteArray(Charsets.UTF_8).size} ($contentDescription)", e)
                 }
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Start,
     ) {
         Icon(
-            painter = painterResource(if (copied) R.drawable.ic_done else R.drawable.ic_content_copy),
+            painter = painterResource(if (state == CopyState.Copied) R.drawable.ic_done else R.drawable.ic_content_copy),
             contentDescription = contentDescription,
-            tint = if (copied) MaterialTheme.colorScheme.primary else tint,
+            tint = if (state == CopyState.Idle) tint else color,
             modifier = Modifier.width(18.dp).height(18.dp),
         )
         if (showLabel) {
             Spacer(Modifier.width(4.dp))
             Text(
-                if (copied) "Copied!" else "Copy",
+                label,
                 style = MaterialTheme.typography.labelSmall,
-                color = if (copied) MaterialTheme.colorScheme.primary
-                else tint.copy(alpha = 0.75f),
+                color = if (state == CopyState.Idle) tint.copy(alpha = 0.75f) else color,
             )
         }
     }
 }
+
+private enum class CopyState { Idle, Copied, Failed }
