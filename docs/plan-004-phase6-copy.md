@@ -56,9 +56,11 @@ feedback, (c) testability hooks — none of which change the success path.
   `W/ShostaCopy clipboard.setText failed; bytes=…` on failure; shows
   "Copy failed" (error tint) instead of silently doing nothing; never throws
   out of the click handler.
-- Button carries `Role.Button`, `onClickLabel`, and `testTag("copy:<desc>")`
+- Button carries `Role.Button` semantics and `testTag("copy:<desc>")`
   for a future Compose UI test with a fake clipboard (deps deliberately NOT
   added yet — minimal-dependency policy; add when device repro lands).
+  (`onClickLabel` was tried and dropped — not available under the current
+  Compose BOM.)
 - `LaunchedEffect(state)` reset logic simplified (same 1.6 s semantics).
 
 ## On-device reproduction protocol (M02s, SM-M025F)
