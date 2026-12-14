@@ -142,7 +142,7 @@ class ShostaApplication : Application() {
             setPadding(36, 24, 36, 24)
         })
         android.app.AlertDialog.Builder(activity)
-            .setTitle("Shosta AI crashed - report (proto9)")
+            .setTitle("Shosta AI crashed - report (startupfix)")
             .setView(scroll)
             .setCancelable(false)
             .setPositiveButton("Close app") { _, _ ->
@@ -161,7 +161,7 @@ class ShostaApplication : Application() {
             append("time: ")
                 .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
                 .append('\n')
-            append("build: 0.1.0-proto9-startupfix\n")
+            append("build: 0.1.0-startupfix\n")
             append("thread: ").append(thread.name).append('\n')
             append("exception: ").append(throwable.toString()).append("\n\n")
             append(stack)

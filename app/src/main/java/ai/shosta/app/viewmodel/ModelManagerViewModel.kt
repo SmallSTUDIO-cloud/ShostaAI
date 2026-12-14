@@ -111,28 +111,10 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshOnStartup() = withContext(Dispatchers.IO) {
         try {
             val app = getApplication<Application>()
-            // DIAGNOSTIC BUILD (002 safe-mode): NEVER auto-load the native
-            // model at startup - the build must boot to the UI so the crash
-            // evidence dialog can show and the load can be triggered on demand
-            // via the on-screen diagnostic button. Without this, every launch
-            // can die before any UI exists and zero evidence becomes visible.
-            val evidence = CrashReports.hasAny(app)
-            CrashReports.appendBreadcrumb(
-                app,
-                "refreshOnStartup: evidence=$evidence, auto-load SUPPRESSED (safe-mode diagnostic build)",
-            )
-            val crashGuard = true
-            CrashReports.appendBreadcrumb(app, "refreshOnStartup: crashGuard=$crashGuard")
             val reg = repo.registeredModel()
             when {
                 reg == null -> _state.update {
                     it.copy(phase = ModelPhase.NotInstalled, registered = null, permissionLost = false)
-                }
-                crashGuard -> {
-                    CrashReports.appendBreadcrumb(app, "auto-load SKIPPED (safe-mode diagnostic build)")
-                    _state.update {
-                        it.copy(phase = ModelPhase.NotInstalled, registered = reg, permissionLost = false)
-                    }
                 }
                 reg.verified && repo.modelUriStillAccessible(reg.uri) -> {
                     CrashReports.appendBreadcrumb(app, "auto-load: verified, opening model pfd")
@@ -301,13 +283,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                 nBatch = profile.recommendedNBatch,
                 enableThinking = s.enableThinking,
             )
-            // DIAGNOSTIC BUILD (002): map the native library + install the
-            // native crash handler HERE, at the on-demand load site - never
-            // at process start. If the death occurs during dlopen/static-init,
-            // the previous breadcrumb already pinpoints it; if it occurs
-            // during nativeLoadModel, the handler writes crash-native.txt
-            // with the signal, fault address and responsible library/offset.
-            CrashReports.appendBreadcrumb(app, "loadModel: installing crash capture + mapping lib (dlopen happens here)")
+            CrashReports.appendBreadcrumb(app, "loadModel: installing crash capture + mapping lib")
             runCatching { LlamaEngine.initCrashCapture(java.io.File(app.filesDir, "crash-native.txt").absolutePath) }
                 .onFailure {
                     CrashReports.appendBreadcrumb(
@@ -315,7 +291,6 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                         "initCrashCapture FAILED: ${it.javaClass.simpleName}: ${it.message}",
                     )
                 }
-            CrashReports.appendBreadcrumb(app, "loadModel: crash capture done, opening pfd")
             var pfd: ParcelFileDescriptor? = null
             try {
                 pfd = repo.openModelReadPfd(reg.uri)

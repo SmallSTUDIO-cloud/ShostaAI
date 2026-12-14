@@ -32,7 +32,7 @@ class CrashActivity : Activity() {
         fun dp(v: Int) = (v * density).toInt()
 
         val title = TextView(this).apply {
-            text = "Shosta AI crash report\n0.1.0-proto9-startupfix"
+            text = "Shosta AI crash report\n0.1.0-startupfix"
             typeface = Typeface.DEFAULT_BOLD
             textSize = 13f
             setPadding(dp(4), dp(4), dp(4), dp(10))

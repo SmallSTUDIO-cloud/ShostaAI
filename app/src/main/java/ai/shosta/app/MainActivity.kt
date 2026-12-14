@@ -9,7 +9,6 @@ import androidx.activity.viewModels
 import ai.shosta.app.chat.ChatViewModel
 import ai.shosta.app.ui.MainScreen
 import ai.shosta.app.ui.theme.ShostaTheme
-import ai.shosta.app.util.CrashReports
 import ai.shosta.app.viewmodel.ModelManagerViewModel
 
 class MainActivity : ComponentActivity() {
@@ -31,10 +30,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Emergency diagnostic (002): crash-evidence display is handled by
-        // ShostaApplication (CrashActivity) at process start - see
-        // ShostaApplication.onCreate. Kept: breadcrumb for death-point bisection.
-        ai.shosta.app.util.CrashReports.appendBreadcrumb(this, "activity onCreate: setContent next")
+        // Crash evidence display lives in ShostaApplication (CrashActivity),
+        // which runs before any Activity and only when a previous crash left
+        // evidence. Zero effect in normal operation.
         enableEdgeToEdge()
         setContent {
             ShostaTheme {
@@ -43,7 +41,6 @@ class MainActivity : ComponentActivity() {
                     chatVm = chatVm,
                     onPickFolder = { pickFolder.launch(null) },
                     onPickModelFile = { pickModelFile.launch(arrayOf("*/*")) },
-                    onLoadBrainNow = { modelVm.reloadModel() },
                 )
             }
         }

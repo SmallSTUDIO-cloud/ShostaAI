@@ -56,7 +56,6 @@ fun MainScreen(
     chatVm: ChatViewModel,
     onPickFolder: () -> Unit,
     onPickModelFile: () -> Unit,
-    onLoadBrainNow: () -> Unit,
 ) {
     val state by modelVm.state.asComposeState()
     val messages by chatVm.messages.asComposeState()
@@ -128,7 +127,7 @@ fun MainScreen(
                 HorizontalDivider()
                 when (phase) {
                     ModelPhase.Ready -> ChatArea(messages, generating, Modifier.weight(1f))
-                    else -> ModelGatePanel(state, onPickFolder, onPickModelFile, onLoadBrainNow, Modifier.weight(1f))
+                    else -> ModelGatePanel(state, onPickFolder, onPickModelFile, Modifier.weight(1f))
                 }
             }
         }
@@ -280,7 +279,6 @@ private fun ModelGatePanel(
     state: AppState,
     onPickFolder: () -> Unit,
     onPickModelFile: () -> Unit,
-    onLoadBrainNow: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -335,19 +333,6 @@ private fun ModelGatePanel(
             Spacer(Modifier.width(8.dp))
             Text("Find Existing AI Brain")
         }
-        if (state.registered != null) {
-            Spacer(Modifier.height(10.dp))
-            Button(onClick = onLoadBrainNow) {
-                Text("Load AI Brain now (diagnostic)")
-            }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Diagnostic build: the AI brain is NEVER auto-loaded. Tap to reproduce the crash on demand; after a crash, relaunch to read the report.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-        }
         if (state.permissionLost) {
             Spacer(Modifier.height(10.dp))
             Text(
@@ -363,13 +348,6 @@ private fun ModelGatePanel(
             "100% offline after setup · no account · nothing leaves your device",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-            textAlign = TextAlign.Center,
-        )
-        Spacer(Modifier.height(14.dp))
-        Text(
-            "diagnostic build 0.1.0-proto9-startupfix",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
             textAlign = TextAlign.Center,
         )
     }
