@@ -385,3 +385,21 @@ issues, but the directive's definition of done (every issue verified-fixed
 or documented blocker + final APK tested on the target device) is NOT met
 by CI green alone. No speedup is claimed. The KV-reset diagnostics and the
 benchmark export are the instruments the device run must read.
+
+Post-addendum fixes (2026-12-14, all CI-green at 1db1051, none device-verified):
+- CI compile/link fixes: `GenerationService.start(app)` from member
+  functions (constructor param now a private property), `@Composable`
+  `flushProseRun()`, `heightIn`/`height` imports, TaskIntent REQUEST_OPENER
+  widened (CI unit-test failure).
+- Sealed-chat restore is now idempotent: `restoreLatestSealedSession()`
+  moves rows back to live (UPDATE sealed_ms = NULL) instead of copying —
+  the copy version duplicated the session on every tap. Each tap now
+  surfaces the next older closed chat.
+- Foreground-service lifecycle gaps closed: `continueTask()` early return,
+  `clearConversation()`, `onCleared()`, and the benchmark run all stop the
+  service; rate of ongoing-notification leaks eliminated from the checked
+  paths. `POST_NOTIFICATIONS` requested at runtime on Android 13+.
+- Copy: tap now produces a KEYBOARD_TAP haptic in addition to the
+  "Copied!" label flip (UX feedback; root cause of the original
+  zero-feedback report still unproven on device).
+- The §D test matrix below is unchanged and remains the gate.
