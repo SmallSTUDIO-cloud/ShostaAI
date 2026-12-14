@@ -132,3 +132,39 @@ Decision tree:
   emergency fixed.
 - The released 002 APK (dd35d79) remains the reference for the crash report; the
   artifact from this commit supersedes it only after an on-device pass.
+
+---
+
+## ROOT CAUSE + FIX (2026-12-14, proto9) — resolved
+
+On-device capture (proto8 crash dialog + stack trace) proved the crash was
+**a Kotlin declaration-order bug in `ModelManagerViewModel`**, present since
+the class was written:
+
+```
+Caused by: java.lang.NullPointerException: Attempt to invoke interface
+method 'java.lang.Object kotlin.Lazy.getValue()' on a null object reference
+    at ...ModelManagerViewModel.getDeviceProfileLazy(ModelManagerViewModel.kt:451)
+    at ...ModelManagerViewModel.deviceProfile(ModelManagerViewModel.kt:455)
+    at ...ModelManagerViewModel.currentSettings(ModelManagerViewModel.kt:430)
+    at ...ModelManagerViewModel.<init>(ModelManagerViewModel.kt:75)
+```
+
+`_settings = MutableStateFlow(currentSettings())` ran during construction,
+and `currentSettings()` reads `deviceProfile()`, which reads the
+`deviceProfileLazy` delegate - **declared later in the class**. Properties
+initialize in declaration order, so the delegate backing field was still
+null. The NPE was thrown inside the ViewModel constructor, on the main
+thread, during first composition -> crash before the first frame, on every
+cold start, independent of native code, ABI, model, signing, or cache.
+(The native/NEON crash-guard and "clear cache" advice were all correct for
+other builds but this was the single fatal path the whole time.)
+
+Fix (proto9): the `deviceProfileLazy`/`deviceProfile()`/`defaultThreads()`
+declarations moved ABOVE `_settings`; `currentSettings()` device-derived
+defaults additionally fall back to sane constants via runCatching, so VM
+construction cannot NPE even if detection fails or order regresses.
+
+Validation: pending on-device run of `0.1.0-proto9-startupfix`. The 002
+emergency is closed by this section once (and only once) the app boots past
+the splash to the setup screen on the Galaxy M02s without a crash popup.

@@ -69,6 +69,18 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     private val downloader = ModelDownloader(repo, viewModelScope)
     private val settingsPrefs = app.getSharedPreferences("shosta_settings", Context.MODE_PRIVATE)
 
+    // Declaration order matters: _settings (below) is eagerly initialized and
+    // its default depends on the device profile. The lazy must be declared
+    // BEFORE _settings or currentSettings() reads a null delegate - that was
+    // the 002 startup crash (NullPointerException in <init>).
+    private val deviceProfileLazy by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        DeviceCapabilities.detect(getApplication())
+    }
+
+    private fun deviceProfile() = deviceProfileLazy
+
+    private fun defaultThreads(): Int = deviceProfile().recommendedThreads
+
     private val _state = MutableStateFlow(AppState())
     val state: StateFlow<AppState> = _state.asStateFlow()
 
@@ -427,8 +439,14 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------
 
     fun currentSettings(): SettingsSnapshot = SettingsSnapshot(
-        nCtx = settingsPrefs.getInt("n_ctx", deviceProfile().recommendedNCtx),
-        nThreads = settingsPrefs.getInt("n_threads", defaultThreads()),
+        nCtx = settingsPrefs.getInt(
+            "n_ctx",
+            runCatching { deviceProfile().recommendedNCtx }.getOrDefault(2048),
+        ),
+        nThreads = settingsPrefs.getInt(
+            "n_threads",
+            runCatching { defaultThreads() }.getOrDefault(4),
+        ),
         enableThinking = settingsPrefs.getBoolean("enable_thinking", false),
     )
 
@@ -447,14 +465,6 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Tree URI string for display ("stored in your chosen folder"). */
     fun savedTreeUriString(): String? = repo.savedTreeUri()?.toString()
-
-    private val deviceProfileLazy by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        DeviceCapabilities.detect(getApplication())
-    }
-
-    private fun deviceProfile() = deviceProfileLazy
-
-    private fun defaultThreads(): Int = deviceProfile().recommendedThreads
 
     /** One-line detected-hardware summary for the settings screen. */
     fun deviceCapabilityText(): String =
