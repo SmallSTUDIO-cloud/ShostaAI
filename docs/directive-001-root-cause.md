@@ -426,3 +426,25 @@ loaded rowid so restored rows cannot collide either. The dual space is
 gone — a duplicate list key can no longer be produced by any mint path.
 NOT device-verified; the M21 retest is: cold start after a crash (the
 deterministic repro), plus restore / clear / continue flows.
+
+## G. Continue-after-context-full "forgets the code" (user report, 2026-12-15)
+
+Symptom: long code answers stop mid-way at the context limit; "Continue"
+produces a restart-ish continuation with no knowledge of the code.
+
+Root cause: the resume turn injected only a fixed 600-byte artifact tail
+into the prompt. After context exhaustion, the assembler drops the oldest
+turns (including the interrupted code), so the model resumed seeing only
+a 600-byte teaser + goal. `maxNewTokens` is unlimited (0) by default, so
+the stop really was the window, exactly as the user suspected.
+
+Fix: the resume anchor is now the PERSISTED ARTIFACT CONTENT itself,
+tokens-bounded to `nCtx - reserve(nCtx) - memoryBudget(nCtx) - 96`
+(~4 chars/token, front-trimmed exact via countTokens, cut-off tail kept);
+when the artifact fits it is sent in full with a "complete artifact
+content" header; reserve multiplier for the resume turn 2x -> 1x (output
+still window-capped; a too-long continuation stops on context full and
+rounds through the next Continue); PromptTooLongException now surfaces a
+readable note instead of a crashed generation. NOT device-verified; the
+M21 retest is: code task > window, Continue, verify the continuation
+starts exactly at the cut-off and the archived artifact gains the bytes.

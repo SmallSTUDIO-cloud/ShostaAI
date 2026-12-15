@@ -573,8 +573,9 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     /**
      * Plan 004 phase 4: explicit "Continue task" affordance. Continues the
      * interrupted work from the EXACT cut-off point: the archived open
-     * artifact's running SHA-256 + trailing bytes are injected into the
-     * prompt so the model resumes the artifact instead of restarting it.
+     * artifact (as much of its content as the context window allows - the
+     * whole thing when it fits) plus its running SHA-256 are injected into
+     * the prompt so the model resumes the artifact instead of restarting it.
      * Never discards or mutates archived bytes; the archive is append-only.
      */
     fun continueTask() {
@@ -587,7 +588,11 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
         generationJob = viewModelScope.launch(Dispatchers.Default) {
             reattachSuppressed = false
-            val resume = withContext(Dispatchers.IO) { artifactStore.latestOpenArtifact(tailChars = 600) }
+            // Load the open artifact once, fully: it is both the existence
+            // check for the early return and the anchor for the prompt. The
+            // tail is trimmed token-exact below; passing a huge tailChars just
+            // means "no truncation at the store layer".
+            val resume = withContext(Dispatchers.IO) { artifactStore.latestOpenArtifact(tailChars = Int.MAX_VALUE) }
             val resumeArtifactId = resume?.artifactId
             if (memory.nextAction.isEmpty() && resume == null &&
                 memory.artifacts.none { it.contains("status=streaming") }
@@ -629,23 +634,46 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 val assembler = PromptAssembler({ t -> LlamaEngine.countTokens(t) }, nCtx)
 
                 val history = promptPrefix
-                // Byte-exact anchor for the cut-off point: the persisted open
-                // artifact's tail when there is one, otherwise the tail of the
-                // interrupted assistant message from the transcript.
-                val lastAssistantTail = _messages.value
-                    .lastOrNull { it.role == Role.ASSISTANT && it.text.isNotEmpty() }?.text?.takeLast(600) ?: ""
-                val anchor = resume?.tail ?: lastAssistantTail
+                // Byte-exact anchor for the cut-off point. The persisted open
+                // artifact IS the code the model wrote, so it goes into the
+                // prompt budget-bounded (previously a fixed 600 bytes - which
+                // after context exhaustion left the model resuming a program it
+                // could no longer see, the "Continue forgets the code" report).
+                // Everything coded so far is sent when it fits; otherwise the
+                // last bytes (the continuation point) are sent, token-exact.
+                val anchorBudgetTokens = (nCtx - PromptAssembler.reserveOutputTokens(nCtx) -
+                    PromptAssembler.memoryBudget(nCtx) - 96).coerceAtLeast(256)
+                val anchorCharBudget = anchorBudgetTokens * 4 // ~4 chars/token for code
+                val anchorTruncated = resume != null &&
+                    resume.tail.toByteArray(Charsets.UTF_8).size > anchorCharBudget
+                var anchor = if (resume != null) {
+                    anchorBudgetGuard(resume.tail.takeLast(anchorCharBudget), anchorBudgetTokens) { t -> LlamaEngine.countTokens(t) }
+                } else {
+                    val free = _messages.value
+                        .lastOrNull { it.role == Role.ASSISTANT && it.text.isNotEmpty() }?.text ?: ""
+                    anchorBudgetGuard(free.takeLast(anchorCharBudget), anchorBudgetTokens) { t -> LlamaEngine.countTokens(t) }
+                }
                 val resumeContext = buildString {
                     append("The previous response was cut off. ")
                     if (resume != null) {
                         append("Artifact ${resume.artifactId} \"${resume.name}\" persisted so far: ")
                         append("${resume.bytesTotal} bytes, running sha256=${resume.sha256Hex}.\n")
-                    }
-                    if (anchor.isNotEmpty()) {
-                        append("The final ${anchor.length} bytes are exactly:\n")
-                        append("<<<CUTOFF_TAIL\n")
+                        if (anchorTruncated) {
+                            append("Only the final portion is shown to fit the context window; ")
+                            append("the cut-off point is at the VERY END of the content below.\n")
+                        } else {
+                            append("The complete artifact content is shown below.\n")
+                        }
+                        append("<<<ARTIFACT\n")
                         append(anchor)
-                        append("\nCUTOFF_TAIL>>>\n")
+                        append("\nARTIFACT>>>\n")
+                    } else {
+                        if (anchor.isNotEmpty()) {
+                            append("The interrupted answer so far (final portion shown) is:\n")
+                            append("<<<ANSWER\n")
+                            append(anchor)
+                            append("\nANSWER>>>\n")
+                        }
                     }
                     if (memory.completedSteps.isNotEmpty()) {
                         append("Working memory says the completed steps are: ")
@@ -653,19 +681,31 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                         append(".\n")
                     }
                     append("Resume by outputting ONLY the continuation, starting with the very next ")
-                    append("character after the tail above. Do not repeat earlier bytes, do not restate ")
-                    append("the plan, and do not start a new artifact.")
+                    append("character after the final byte shown above. Do not repeat earlier bytes, ")
+                    append("do not restate the plan, and do not start a new artifact.")
                 }
                 // The resume context rides as an extra user turn at the tail of
                 // history so the model sees the exact byte anchor last. The
                 // memory changed (nextAction was set above), so the block must
                 // be re-embedded explicitly.
-                val assembly = assembler.assemble(
-                    memory,
-                    history + listOf("user" to resumeContext),
-                    reserveMultiplier = 2f,
-                    embedMemory = true,
-                )
+                val assembly = try {
+                    assembler.assemble(
+                        memory,
+                        history + listOf("user" to resumeContext),
+                        reserveMultiplier = 1f,
+                        embedMemory = true,
+                    )
+                } catch (e: PromptTooLongException) {
+                    archiveFinalize(aiDbId, "(resume prompt exceeded the context window)")
+                    updateLast { msg ->
+                        msg.copy(text = "(resume prompt exceeded the context window)", streaming = false, role = Role.ERROR)
+                    }
+                    appendNote(Role.ERROR,
+                        "The resume prompt (including the artifact) does not fit the $nCtx-token window. " +
+                            "Raise the context length in Settings, or ask for the task in smaller pieces " +
+                            "(e.g. one file at a time).")
+                    return@launch
+                }
                 withContext(Dispatchers.IO) { LlamaEngine.clearContext("prompt_compaction") }
                 memory = assembly.memory
                 withContext(Dispatchers.IO) { memoryTaskId?.let { memoryStore.save(it, memory) } }
@@ -979,4 +1019,21 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         GenerationService.stop(app)
         super.onCleared()
     }
+}
+/**
+ * Trim [text] from the FRONT until it fits [budgetTokens] under [count],
+ * keeping the cut-off tail (the continuation point) intact. The candidate is
+ * usually sized by a rough chars-per-token guess; this makes the bound exact.
+ * Drops ~25% of the leading content per recount (bounded); returns the
+ * input unchanged when it already fits. Never throws.
+ */
+private fun anchorBudgetGuard(text: String, budgetTokens: Int, count: (String) -> Int): String {
+    var t = text
+    var tokens = count(t)
+    var guard = 0
+    while (tokens > budgetTokens && t.length > 256 && guard++ < 6) {
+        t = t.substring(t.length / 4)
+        tokens = count(t)
+    }
+    return t
 }
