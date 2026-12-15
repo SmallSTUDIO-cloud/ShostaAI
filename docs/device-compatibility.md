@@ -16,7 +16,7 @@ SDK level, manufacturer/model. Pure decision logic is unit-tested
 | MID | 64-bit and ≥ 3.5 GB | 2048 | 4 | 256 | Galaxy A13/A14/A24, Redmi Note, Poco M-series, Moto G |
 | HIGH | 64-bit and ≥ 6.5 GB and ≥ 8 cores | 4096 | 6 | 512 | Galaxy S/Note series, Pixel flagships, Poco F/X, iPhone-class equivalents |
 
-User overrides always win (Settings: context 512–4096, threads 1–4,
+User overrides always win (Settings: context 512–4096, threads 1–8 — 5–8 exist for on-device A/B only, default 4,
 context adaptive by default). The detection summary is shown in Settings →
 Diagnostics so users can see *why* the defaults are what they are.
 
@@ -62,3 +62,22 @@ via the same `DeviceCapabilities` layer — never by ABI alone.
 
 The matrix rows above are the *design*; runtime behavior on real hardware
 is proven per-device, never inferred.
+
+## Field measurements (user-reported, single runs — do not generalize)
+
+2026-12-15, same APK for both (`0.1.0-startupfix`, tier MID, arm64 where stated):
+
+| Device | SoC class | ABI / RAM | Threads | Decode |
+|---|---|---|---|---|
+| Samsung Galaxy M02s (SM-M025F) | SD450-class, 8× homogeneous A53 | armv7 / 4 GB | 8 | **2.5 tok/s** (vs 1.57 baseline at 4 threads) |
+| Samsung Galaxy M21 | Exynos 9611-class big.LITTLE (4×A73 + 4×A53)* | arm64-v8a / ~5.5 GB | 4 | **4.0 tok/s** |
+| Samsung Galaxy M21 | same | arm64-v8a / ~5.5 GB | 8 | **0.22 tok/s** |
+
+*SoC inferred from the model line, not probed; treat as indicative only.
+
+Reading: more threads help homogeneous little-core chips (SD450) and are
+catastrophic on big.LITTLE when the LITTLE cluster is forced to keep pace
+with the big cluster every decode step. This is hardware topology, not a
+code defect — the default stays 4. Verify on each device with Settings →
+Diagnostics and the in-app benchmark; the Settings hint now carries these
+numbers.

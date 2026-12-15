@@ -403,3 +403,26 @@ Post-addendum fixes (2026-12-14, all CI-green at 1db1051, none device-verified):
   "Copied!" label flip (UX feedback; root cause of the original
   zero-feedback report still unproven on device).
 - The §D test matrix below is unchanged and remains the gate.
+
+## F. Crash on Galaxy M21 (2026-12-15) — root cause and fix
+
+Crash on the M21 on build `0.1.0-startupfix`: `IllegalArgumentException:
+Key "17" was already used` from the chat LazyColumn (main thread).
+
+Cause: dual id spaces for messages. UI ids were minted from an in-memory
+counter for archive-failure fallbacks, but SQLite rowids were adopted
+directly as UI ids when inserts succeeded. A UI-only note minted id N
+while the archive's next rowid was also N; the two messages then shared
+key N and the LazyColumn crashed on the main thread (cold start after an
+interrupted stream hit this deterministically: the "Restored N
+interrupted response(s)" note was UI-only, the next insert returned the
+same number).
+
+Fix (`0.1.1-crashfix`, vc 9): the UI id is ALWAYS minted from the
+monotonic counter; the archive rowid is tracked separately and is exactly
+what `archiveUpdateText`/`archiveFinalize` consume (all call sites already
+used the captured db id); `mergeLiveRows` advances the counter past every
+loaded rowid so restored rows cannot collide either. The dual space is
+gone — a duplicate list key can no longer be produced by any mint path.
+NOT device-verified; the M21 retest is: cold start after a crash (the
+deterministic repro), plus restore / clear / continue flows.

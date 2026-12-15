@@ -136,6 +136,19 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 .getOrElse { -1L }
         }
 
+    /**
+     * The UI list key for a chat message. ALWAYS minted from this strictly
+     * monotonic counter - never the archive's rowid. The two id spaces
+     * interleaved before (a UI-only note minted N, the next SQLite insert
+     * returned rowid N, and both messages ended up with key N) which
+     * crashed the chat LazyColumn on the main thread ("Key N was already
+     * used"); see crash report 2026-12-15. The archive rowid is tracked
+     * separately and is what archiveUpdateText/archiveFinalize use, so the
+     * decoupling costs nothing. mergeLiveRows advances the counter past
+     * every loaded rowid, so restored rows never collide with minted ids.
+     */
+    private fun mintId(): Long = idSeq.incrementAndGet()
+
     private suspend fun archiveUpdateText(id: Long, text: String) {
         if (id < 0) return
         withContext(Dispatchers.IO) {
@@ -155,7 +168,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     /** Append an INFO/ERROR note both to the UI and to the archive. */
     private suspend fun appendNote(role: Role, text: String): ChatMessage {
         val id = archiveInsert(role, text, finalized = true)
-        val msg = ChatMessage(if (id >= 0) id else idSeq.incrementAndGet(), role, text)
+        val msg = ChatMessage(mintId(), role, text)
         append(msg)
         return msg
     }
@@ -245,7 +258,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         val merged = (msgs + _messages.value).associateBy { it.id }.values.sortedBy { it.id }
         _messages.value = merged
         maxId = merged.maxOf { it.id }
-        if (maxId > 0) idSeq.set(maxOf(idSeq.get(), maxId))
+        if (maxId > 0) idSeq.updateAndGet { maxOf(it, maxId) }
     }
 
     /**
@@ -283,7 +296,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 rebuildPrefixFromTranscript()
             }
             if (interrupted > 0) {
-                append(ChatMessage(idSeq.incrementAndGet(), Role.INFO,
+                append(ChatMessage(mintId(), Role.INFO,
                     "Restored $interrupted interrupted response(s) from the local archive."))
             }
             // Cold start: re-attach to the persisted working memory and note
@@ -320,8 +333,8 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
             // stream is recoverable from the archive after a crash.
             val userDbId = archiveInsert(Role.USER, text, finalized = true)
             val aiDbId = archiveInsert(Role.ASSISTANT, "", finalized = false)
-            val aiId = if (aiDbId >= 0) aiDbId else idSeq.incrementAndGet()
-            append(ChatMessage(if (userDbId >= 0) userDbId else idSeq.incrementAndGet(), Role.USER, text))
+            val aiId = mintId()
+            append(ChatMessage(mintId(), Role.USER, text))
             append(ChatMessage(aiId, Role.ASSISTANT, "", streaming = true))
             val builder = StringBuilder()
             val codeTracker = CodeBlockTracker()
@@ -591,8 +604,8 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
             val userText = "Continue the task from where you left off."
             val userDbId = archiveInsert(Role.USER, userText, finalized = true)
             val aiDbId = archiveInsert(Role.ASSISTANT, "", finalized = false)
-            val aiId = if (aiDbId >= 0) aiDbId else idSeq.incrementAndGet()
-            append(ChatMessage(if (userDbId >= 0) userDbId else idSeq.incrementAndGet(), Role.USER, userText))
+            val aiId = mintId()
+            append(ChatMessage(mintId(), Role.USER, userText))
             append(ChatMessage(aiId, Role.ASSISTANT, "", streaming = true))
 
             val builder = StringBuilder()

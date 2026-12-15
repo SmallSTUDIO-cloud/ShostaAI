@@ -136,11 +136,10 @@ fun SettingsSheet(
                 }
             }
             Text(
-                "Generation is memory-bandwidth-bound on this device, so 1-4 threads usually " +
-                    "measure the same. 5-8 are exposed so you can A/B them with the in-app " +
-                    "benchmark on your device (applies on next model load). Threads mainly " +
-                    "speed up prompt processing - the wait before the first token. Compare " +
-                    "with the per-message stats and Settings > Diagnostics.",
+                "More threads can be much slower on big.LITTLE chips. Measured by testers: " +
+                    "M02s (SD450) - 2.5 tok/s at 8T vs 1.57 at 4T; Galaxy M21 - 4.0 tok/s at " +
+                    "4T vs 0.22 tok/s at 8T. A/B with the in-app benchmark (applies on next " +
+                    "model load); keep the setting that measures best on YOUR chip.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
