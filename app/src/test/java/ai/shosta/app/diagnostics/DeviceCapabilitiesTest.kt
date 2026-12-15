@@ -19,21 +19,31 @@ class DeviceCapabilitiesTest {
 
     @Test
     fun midRangeIsMidTier() {
-        // Samsung Galaxy M02s profile: 4 GB, 8× A53 (32-bit ABI build runs LOW)
-        assertEquals(DeviceTier.MID, DeviceCapabilities.classify(totalRamMb = 4096, cores = 8, is64Bit = true))
+        // 6 GB class devices
         assertEquals(DeviceTier.MID, DeviceCapabilities.classify(totalRamMb = 6144, cores = 6, is64Bit = true))
+        assertEquals(DeviceTier.MID, DeviceCapabilities.classify(totalRamMb = 5376, cores = 8, is64Bit = true))
+    }
+
+    @Test
+    fun fourGbDeviceIsLowTier() {
+        // Samsung Galaxy M02s profile: 4 GB -> LOW -> 6k context allocation
+        assertEquals(DeviceTier.LOW, DeviceCapabilities.classify(totalRamMb = 4096, cores = 8, is64Bit = true))
+        assertEquals(DeviceTier.LOW, DeviceCapabilities.classify(totalRamMb = 4096, cores = 8, is64Bit = false))
     }
 
     @Test
     fun highEndIsHighTier() {
         assertEquals(DeviceTier.HIGH, DeviceCapabilities.classify(totalRamMb = 8192, cores = 8, is64Bit = true))
+        assertEquals(DeviceTier.HIGH, DeviceCapabilities.classify(totalRamMb = 7424, cores = 6, is64Bit = true))
+        assertEquals(DeviceTier.HIGH, DeviceCapabilities.classify(totalRamMb = 12288, cores = 8, is64Bit = true))
+        assertEquals(DeviceTier.LOW, DeviceCapabilities.classify(totalRamMb = 12288, cores = 8, is64Bit = false))
     }
 
     @Test
     fun recommendationsFollowTier() {
-        assertEquals(1024, DeviceCapabilities.recommendedNCtx(DeviceTier.LOW))
-        assertEquals(2048, DeviceCapabilities.recommendedNCtx(DeviceTier.MID))
-        assertEquals(4096, DeviceCapabilities.recommendedNCtx(DeviceTier.HIGH))
+        assertEquals(6144, DeviceCapabilities.recommendedNCtx(DeviceTier.LOW))
+        assertEquals(12288, DeviceCapabilities.recommendedNCtx(DeviceTier.MID))
+        assertEquals(20480, DeviceCapabilities.recommendedNCtx(DeviceTier.HIGH))
         assertEquals(4, DeviceCapabilities.recommendedThreads(DeviceTier.LOW, 8))
         assertEquals(1, DeviceCapabilities.recommendedThreads(DeviceTier.LOW, 1))
         assertEquals(6, DeviceCapabilities.recommendedThreads(DeviceTier.HIGH, 8))

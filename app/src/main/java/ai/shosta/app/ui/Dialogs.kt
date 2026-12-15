@@ -35,7 +35,7 @@ import ai.shosta.app.viewmodel.ModelPhase
 /**
  * First-launch setup dialog. Copy is fixed by the product spec:
  * title "Your AI brain is not installed yet." / description
- * "Download Qwen3.5-2B to use Shosta AI offline."
+ * "Download the Shosta AI brain to use Shosta AI offline."
  */
 @Composable
 fun ModelSetupDialog(
@@ -51,7 +51,7 @@ fun ModelSetupDialog(
         title = { Text("Your AI brain is not installed yet.") },
         text = {
             Column {
-                Text("Download Qwen3.5-2B to use Shosta AI offline.")
+                Text("Download the Shosta AI brain to use Shosta AI offline.")
                 Spacer(Modifier.height(12.dp))
                 InfoLine("Model", ModelConfig.MODEL_NAME + " (text-only GGUF)")
                 InfoLine("Quantization", ModelConfig.QUANTIZATION)

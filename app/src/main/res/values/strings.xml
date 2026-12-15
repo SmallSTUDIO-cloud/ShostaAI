@@ -3,11 +3,11 @@
     <string name="app_name">Shosta AI</string>
 
     <!-- Model identity (must match docs and CI verification) -->
-    <string name="model_display_name">Qwen3.5-2B Q4_K_M</string>
+    <string name="model_display_name">Shosta AI</string>
 
     <!-- First-launch setup dialog (exact copy from the product spec) -->
     <string name="setup_title">Your AI brain is not installed yet.</string>
-    <string name="setup_description">Download Qwen3.5-2B to use Shosta AI offline.</string>
+    <string name="setup_description">Download the Shosta AI brain to use Shosta AI offline.</string>
     <string name="setup_download">Download AI Brain</string>
     <string name="setup_not_now">Not Now</string>
     <string name="setup_find_existing">Find Existing AI Brain</string>

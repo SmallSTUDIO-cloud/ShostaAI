@@ -72,7 +72,7 @@ fun ChatArea(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "Responses are generated locally by Qwen3.5-2B. " +
+                "Responses are generated locally by Shosta AI. " +
                     "Airplane mode works perfectly.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

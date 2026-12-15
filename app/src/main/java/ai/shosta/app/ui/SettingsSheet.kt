@@ -72,6 +72,8 @@ fun SettingsSheet(
             if (state.isModelLoaded) {
                 appendLine(vm.memoryText())
                 appendLine()
+                appendLine(chatVm.autoContextText())
+                appendLine()
                 appendLine(vm.generationStatsText())
                 appendLine()
                 appendLine("Model load time: ${vm.loadTimeText()}")
@@ -106,20 +108,51 @@ fun SettingsSheet(
             // ------------------------------------------------ inference --
             SettingsSection("Inference")
 
-            Text("Context length: ${settings.nCtx} tokens", fontWeight = FontWeight.Medium)
-            var ctxDrag by rememberSaveable(settings.nCtx) { mutableFloatStateOf(settings.nCtx.toFloat()) }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Auto-optimize context (recommended)", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Shosta AI checks free RAM every 20 s and stretches the working context toward the " +
+                            "model's allocation when there is headroom - and tightens it when apps need the RAM. " +
+                            "The KV cache is allocated once at model load (6k on 4 GB phones, 12k on ~6 GB, up to " +
+                            "32k on 8 GB+). Applies live; never shrinks below 2048 tokens mid-session.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.autoContext,
+                    onCheckedChange = { vm.setAutoContext(it) },
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            val pickRange = remember { runCatching { vm.contextPickRange() }.getOrDefault(512..6144) }
+            val pickMin = pickRange.first.toFloat()
+            val pickMax = pickRange.last.toFloat()
+            val pickSteps = ((pickRange.last - pickRange.first) / 256 - 1).coerceAtLeast(1)
+            if (settings.autoContext) {
+                Text("Context ceiling: ${settings.nCtx} tokens", fontWeight = FontWeight.Medium)
+            } else {
+                Text("Context length: ${settings.nCtx} tokens (manual)", fontWeight = FontWeight.Medium)
+            }
+            var ctxDrag by rememberSaveable(settings.nCtx) { mutableFloatStateOf(settings.nCtx.toFloat().coerceIn(pickMin, pickMax)) }
             Slider(
                 value = ctxDrag,
                 onValueChange = { ctxDrag = it },
                 onValueChangeFinished = { vm.setContextLength(ctxDrag.toInt()) },
-                valueRange = 512f..4096f,
-                steps = 14, // 256-token increments across 512..4096
+                valueRange = pickMin..pickMax,
+                steps = pickSteps,
             )
             Text(
-                "Default is adaptive: 1024 on 32-bit/low-RAM devices, 2048 on mid-range " +
-                    "(e.g. 4 GB), 4096 on 6.5 GB+ 8-core 64-bit devices. The KV cache grows " +
-                    "~56 KB per token - watch the memory readout below. Measurements on your " +
-                    "device, not promises.",
+                "Adaptive allocation: 6144 tokens on 4 GB phones, 12288 on ~6 GB, up to 32768 on " +
+                    "8 GB+ devices (pick any value from 4096 to 32768). The KV cache costs ~56 KB per " +
+                    "token and is chosen at model load; with Auto on, the slider is a ceiling the " +
+                    "manager may not exceed, and the working window flexes freely below it. With Auto " +
+                    "off, the value applies exactly and changes take effect on the next model load. " +
+                    "Measurements on your device, not promises.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -150,6 +183,27 @@ fun SettingsSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
+                    Text("KV cache q8_0 (experimental)", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Quantizes the attention cache (K and V) and roughly halves KV memory. " +
+                            "Speed is unmeasured on your device class - if anything feels slower, " +
+                            "turn this off. Changes apply on the next model load.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = settings.kvCacheQ8,
+                    onCheckedChange = { vm.setKvCacheQ8(it) },
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
                     Text("Thinking mode", fontWeight = FontWeight.Medium)
                     Text(
                         "The model emits its reasoning before the answer - slower but more " +
@@ -168,7 +222,7 @@ fun SettingsSheet(
             // -------------------------------------------------- model ----
             SettingsSection("Model")
             InfoRow("Model", ModelConfig.DISPLAY_NAME)
-            InfoRow("File", ModelConfig.FILE_NAME)
+            InfoRow("File", ModelConfig.SAVE_FILE_NAME)
             InfoRow("Download size", "~${String.format("%.2f", ModelConfig.APPROX_SIZE_GB)} GB")
             val tree = remember(diagNonce) { vm.savedTreeUriString() }
             InfoRow(

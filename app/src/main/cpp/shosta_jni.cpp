@@ -173,6 +173,7 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeLoadModel(JNIEnv *env, jobject,
                                                       jint nCtx, jint nThreads, jint nBatch,
                                                       jfloat temp, jint topK, jfloat topP,
                                                       jboolean thinking, jint maxNewTokens,
+                                                      jboolean kvCacheQ8,
                                                       jobject listener) {
     shosta::EngineParams p;
     p.n_ctx           = nCtx;
@@ -185,6 +186,7 @@ Java_ai_shosta_app_engine_LlamaEngine_nativeLoadModel(JNIEnv *env, jobject,
     // maxNewTokens <= 0 -> unlimited (native side honors the same contract);
     // the engine then stops only on EOS / user abort / context exhaustion.
     p.max_new_tokens  = maxNewTokens;
+    p.kv_cache_q8     = (kvCacheQ8 == JNI_TRUE);
 
     ListenerData ld;
     ld.vm = g_jvm;

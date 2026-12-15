@@ -10,15 +10,25 @@ Detected per install: ABI(s), 32/64-bitness, core count, total RAM, Android
 SDK level, manufacturer/model. Pure decision logic is unit-tested
 (`DeviceCapabilitiesTest`); no device is hard-coded anywhere.
 
-| Tier | Rule | Default context | Default threads | Prefill batch | Example devices |
-|---|---|---|---|---|---|
-| LOW | 32-bit ABI **or** < 3.5 GB RAM | 1024 | min(cores, 4) | 128 | Galaxy M02s (32-bit ABI), Galaxy A03, Redmi 9A, Tecno Pop, Itel A-series |
-| MID | 64-bit and ≥ 3.5 GB | 2048 | 4 | 256 | Galaxy A13/A14/A24, Redmi Note, Poco M-series, Moto G |
-| HIGH | 64-bit and ≥ 6.5 GB and ≥ 8 cores | 4096 | 6 | 512 | Galaxy S/Note series, Pixel flagships, Poco F/X, iPhone-class equivalents |
+| Tier | Rule | KV allocation (native) | Pickable range | Default threads | Prefill batch | Example devices |
+|---|---|---|---|---|---|---|
+| LOW | 32-bit ABI **or** < 5.25 GB RAM | 6144 | 512–6144 | min(cores, 4) | 128 | Galaxy M02s (4 GB), Galaxy A03, Redmi 9A, Tecno Pop, Itel A-series |
+| MID | 64-bit and ≥ 5.25 GB | 12288 | 1024–12288 | 4 | 256 | Galaxy A13/A14/A24, Redmi Note, Poco M-series, Moto G, Galaxy M21 (6 GB) |
+| HIGH | 64-bit and ≥ 7.25 GB | 20480 (auto) | 4096–32768 | 6 | 512 | Galaxy S/Note series, Pixel flagships (8 GB+), iPhone-class equivalents |
 
-User overrides always win (Settings: context 512–4096, threads 1–8 — 5–8 exist for on-device A/B only, default 4,
+KV allocation is native and fixed at model load; the **auto token manager**
+(switch in Settings, default ON) scales the *working* context between a floor
+of 2048 and the allocation every 20 s based on free RAM (watermarks: LOW
+350 MB · MID 700 MB · HIGH 1.2 GB; two consecutive readings both directions;
+never mid-generation). Growth beyond the allocation never happens at runtime.
+If free RAM cannot back the requested allocation at load, the allocator walks
+a fallback chain (largest ladder rung that fits: … 8192 → 6144 → 4096,
+floor 2048) and records the reason in Diagnostics.
+
+User overrides always win (Settings: context per-tier range, threads 1–8 —
+5–8 exist for on-device A/B only, default 4 decode / all-cores prefill;
 context adaptive by default). The detection summary is shown in Settings →
-Diagnostics so users can see *why* the defaults are what they are.
+Diagnostics so users can see *why* the allocation is what it is.
 
 ## ABI & packaging
 
@@ -58,7 +68,7 @@ via the same `DeviceCapabilities` layer — never by ABI alone.
 | ARMv7 + NEON, M02s | CI | **pending — physical device required** |
 | ARMv8 + NEON (any) | CI | pending |
 | MID tier defaults on 4 GB 64-bit | CI + unit tests | pending |
-| HIGH tier 4096 ctx | CI + unit tests | pending |
+| LOW/MID/HIGH tier allocation and auto manager | CI + unit tests | pending — physical device required |
 
 The matrix rows above are the *design*; runtime behavior on real hardware
 is proven per-device, never inferred.

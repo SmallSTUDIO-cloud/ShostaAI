@@ -32,13 +32,18 @@ is produced by llama.cpp/GGML on the phone's CPU.
 
 | Property | Value |
 |---|---|
-| Model | **Qwen3.5-2B** (text-only) |
+| Model | Shosta AI brain (text-only, on-device) |
 | Quantization | **Q4_K_M** (GGUF) |
-| Source repo | `gguf/Qwen3.5-2B-GGUF` on Hugging Face |
-| File | `qwen3.5-2b-Q4_K_M.gguf` |
+| Source | downloaded once from Hugging Face, SHA-256-verified before use |
 | Size | 1,312,164,352 bytes (~1.31 GB) |
 | SHA-256 | `9a3d0aa6c920f096441139b6a254542da855223fdad06855ea00c6c087fd713d` |
-| Display name | `Qwen3.5-2B Q4_K_M` |
+| Display name | `Shosta AI` |
+| On-disk name | `ShostaAI.gguf` (renamed from the downloaded file) |
+
+Technical provenance for the brain (verification-only, not user-visible): the
+weights are the `gguf/Qwen3.5-2B-GGUF` Q4_K_M GGUF on Hugging Face, file
+`qwen3.5-2b-Q4_K_M.gguf` (license: Apache-2.0). Users never see this name; the
+file is saved, shown and re-registered as `ShostaAI.gguf`.
 
 The constants live in exactly one place —
 [`app/src/main/java/ai/shosta/app/ModelConfig.kt`](app/src/main/java/ai/shosta/app/ModelConfig.kt) —
@@ -50,14 +55,15 @@ and are guarded three ways:
    file matches; a mismatch is a hard error, never a silent fallback.
 
 The separate vision projector file (`mmproj-qwen3.5-2b-F16.gguf`, ~668 MB) is
-**never** downloaded — this prototype is text-only.
+**never** downloaded — Shosta AI is text-only.
 
 ## Target hardware
 
 Primary test device: **Samsung Galaxy M02s (SM-M025F)** — Snapdragon 450,
 8× Cortex-A53, 4 GB RAM (~1.7 GB available when measured), Android 12 / API 31,
 ABIs `armeabi-v7a` + `arm64-v8a`. No RAM values are hardcoded anywhere; the
-default context (1024 tokens) is a conservative *starting point* to be
+default context is an adaptive allocation (6144 on 4 GB devices, 12288 on ~6 GB,
+up to 32768 on 8 GB+) chosen at model load to be
 validated by measurement on-device (phase 7), and the settings screen exposes
 live native-memory readouts.
 
@@ -115,7 +121,7 @@ Key design decisions:
   "Find Existing AI Brain" to re-register a surviving file instead of
   re-downloading.
 - **Downloads are resumable and honest.** Partial data goes to
-  `qwen3.5-2b-Q4_K_M.gguf.part`; HTTP `Range` resumes; transient network errors
+  `ShostaAI.gguf.part`; HTTP `Range` resumes; transient network errors
   retry with exponential backoff (5 attempts); pause keeps the partial file,
   cancel deletes it; free-space is checked before starting; the file is only
   renamed to its final name and registered **after** SHA-256 verification
@@ -215,9 +221,9 @@ adb install -r app/build/outputs/apk/release/app-release.apk
    presented as usable while incomplete.
 4. **Verifying model** → SHA-256 over ~1.3 GB (up to a minute on budget
    hardware). Mismatch ⇒ hard error, file rejected, nothing registered.
-5. File renamed to `qwen3.5-2b-Q4_K_M.gguf`, registered, then **Loading brain**
+5. File renamed to `ShostaAI.gguf`, registered, then **Loading brain**
    → native load via the persisted fd + mmap. Only then **Ready ·
-   Qwen3.5-2B Q4_K_M**. A load failure shows **Model error** and *never*
+   Shosta AI**. A load failure shows **Model error** and *never*
    claims Ready.
 6. Reinstall/uninstall: the model stays in shared storage. Fresh install
    detects the lost permission and offers **Find Existing AI Brain** (system
@@ -225,13 +231,26 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 
 ## Memory strategy (measured, not promised)
 
-- Default context **1024** tokens; 2048 available in settings but the KV cache
-  grows with context — the settings sheet shows live native RSS/peak/KV figures
-  so choices are made against measurements on the actual device.
+- Default context is **adaptive**: 6144 tokens on 4 GB devices, 12288 on ~6 GB,
+  up to 32768 (your pick) on 8 GB+. The allocation happens once at model load
+  with a free-RAM fallback chain — the app never claims a context it cannot
+  back with memory. Settings shows live RSS/peak/KV figures and the current
+  free-RAM headroom, so choices are made against measurements on the actual
+  device, not promises.
+- **Auto-optimize context is ON by default** (opt out in Settings): every
+  20 s Shosta AI checks free RAM and stretches or tightens the *working*
+  context — KV allocation itself never changes at runtime. Growth is capped by
+  the allocation and by your ceiling slider; nothing shrinks mid-generation and
+  the effective window never drops below 2048 tokens.
+- The experimental **KV cache q8_0** switch (OFF by default) roughly halves KV
+  memory; speed is unmeasured on this device class — A/B it yourself with the
+  in-app readout before deciding.
 - mmap-based loading keeps the resident set driven by the OS page cache; the
-  engine reports RSS, VmHWM (peak), virtual size, and mapped model size.
-- Threads default to `clamp(availableProcessors, 1, 4)` (Cortex-A53 sweet spot);
-  adjustable 1–4 in settings.
+  engine reports RSS, VmHWM (peak), virtual size, mapped model size, free RAM,
+  and the allocated context with its estimated KV size.
+- Decode threads default to 4 (Cortex-A53 sweet spot); prefill (prompt
+  processing) uses all cores the OS reports (capped at 8). Both are adjustable
+  / measurable in settings.
 - No fixed RAM requirement is asserted anywhere before phase-7 device testing.
 
 ## Testing
@@ -266,8 +285,9 @@ emulator) — to be executed and recorded in `docs/`:
   (explicitly out of scope for prototype 001).
 - Release build is debug-signed for sideloading; use a real upload key before
   any store distribution.
-- Model licensing: Qwen3.5-2B GGUF files are downloaded by the user directly
-  from Hugging Face; review the model's license terms before any redistribution.
+- Model licensing: the underlying GGUF weights are downloaded by the user
+  directly from Hugging Face; review the model's license terms before any
+  redistribution.
 - The development sandbox for this workspace has no JDK/Android SDK, so the
   app module was never compiled locally; CI is the compiler of record. As of
   run #47157758759 everything compiles, unit tests pass, and the packaged

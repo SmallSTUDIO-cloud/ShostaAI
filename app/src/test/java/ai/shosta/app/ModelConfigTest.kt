@@ -29,7 +29,7 @@ class ModelConfigTest {
     fun modelNameAndQuantization() {
         assertEquals("Qwen3.5-2B", ModelConfig.MODEL_NAME)
         assertEquals("Q4_K_M", ModelConfig.QUANTIZATION)
-        assertEquals("Qwen3.5-2B Q4_K_M", ModelConfig.DISPLAY_NAME)
+        assertEquals("Shosta AI", ModelConfig.DISPLAY_NAME)
     }
 
     @Test
@@ -64,10 +64,19 @@ class ModelConfigTest {
     }
 
     @Test
-    fun partFileNameIsDerivedFromModelFile() {
-        assertEquals("${ModelConfig.FILE_NAME}.part", ModelConfig.PART_FILE_NAME)
-        // A partial file must never collide with the final model name.
-        assertFalse(ModelConfig.PART_FILE_NAME == ModelConfig.FILE_NAME)
+    fun saveFileNameIsShostaBrand() {
+        // User-facing: the brain file on disk must appear as ShostaAI.gguf.
+        assertEquals("ShostaAI.gguf", ModelConfig.SAVE_FILE_NAME)
+    }
+
+    @Test
+    fun partFileNameIsDerivedFromSaveFileName() {
+        assertEquals("${ModelConfig.SAVE_FILE_NAME}.part", ModelConfig.SAVE_PART_FILE_NAME)
+        assertEquals(ModelConfig.SAVE_PART_FILE_NAME, ModelConfig.PART_FILE_NAME)
+        // Partial names must never collide with final names.
+        assertFalse(ModelConfig.SAVE_PART_FILE_NAME == ModelConfig.SAVE_FILE_NAME)
+        assertFalse(ModelConfig.SAVE_PART_FILE_NAME.contains("qwen", ignoreCase = true))
+        assertFalse(ModelConfig.SAVE_FILE_NAME.contains("qwen", ignoreCase = true))
     }
 
     @Test

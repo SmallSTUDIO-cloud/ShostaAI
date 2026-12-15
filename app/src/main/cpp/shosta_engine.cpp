@@ -137,7 +137,15 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     if (model_fd < 0) return fail("invalid model file descriptor");
 
     params_ = params;
-    if (params_.n_threads_batch <= 0) params_.n_threads_batch = params_.n_threads;
+    if (params_.n_threads_batch <= 0) {
+        // 0.2.0: prefill (compute-heavy prompt processing) uses every core the
+        // OS reports, capped at 8; decode stays at the user's n_threads setting
+        // (memory-bandwidth bound - extra threads there add overhead, not speed).
+        unsigned hc = std::thread::hardware_concurrency();
+        int p = static_cast<int>(hc == 0 ? 1 : hc);
+        if (p > 8) p = 8;
+        params_.n_threads_batch = p;
+    }
     progress_ = progress;
     abort_flag_.store(false);
     kv_dirty_ = false;
@@ -237,15 +245,29 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     cp.n_ubatch  = (uint32_t)std::min(params_.n_batch, 512);
     cp.n_threads = params_.n_threads;
     cp.n_threads_batch = params_.n_threads_batch > 0 ? params_.n_threads_batch : params_.n_threads;
+    if (params_.kv_cache_q8) {
+        cp.type_k = GGML_TYPE_Q8_0;
+        cp.type_v = GGML_TYPE_Q8_0;
+        SHOSTA_LOGI("KV cache type: q8_0 (K and V) - user-enabled experimental mode");
+    }
     cp.abort_callback = &Engine::abort_thunk;
     cp.abort_callback_data = this;
 
     ctx_ = llama_init_from_model(model_, cp);
+    if (!ctx_ && params_.kv_cache_q8) {
+        // Never hard-fail an opt-in optimization. If this build/model cannot
+        // use a quantized KV cache, reload the context with the default fp16.
+        SHOSTA_LOGW("q8_0 KV cache not supported here; falling back to fp16 KV");
+        params_.kv_cache_q8 = false;
+        cp.type_k = GGML_TYPE_F16;
+        cp.type_v = GGML_TYPE_F16;
+        ctx_ = llama_init_from_model(model_, cp);
+    }
     if (!ctx_) {
         std::string tail = take_log_tail();
         unload();
         return fail("failed to create the inference context (n_ctx=" + std::to_string(params_.n_ctx)
-                    + ").\nOn low-RAM devices, use a smaller context (e.g. 1024).\n" + tail);
+                    + ").\nOn low-RAM devices, use a smaller context (e.g. 2048).\n" + tail);
     }
 
     mem_ = llama_get_memory(ctx_);
@@ -256,9 +278,10 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
     }
 
     load_seconds_ = (now_us() - t0) / 1e6;
-    SHOSTA_LOGI("model loaded in %.2fs (mode: %s, n_ctx=%d, threads=%d/%d)",
+    SHOSTA_LOGI("model loaded in %.2fs (mode: %s, n_ctx=%d, threads=%d/prefill=%d, kv=%s)",
                 load_seconds_, load_mode_used_.c_str(), params_.n_ctx,
-                params_.n_threads, cp.n_threads_batch);
+                params_.n_threads, cp.n_threads_batch,
+                params_.kv_cache_q8 ? "q8_0" : "f16");
     log_memory_dump("after load");
     log_gpu_capabilities();
     if (progress_) progress_(1.0f);

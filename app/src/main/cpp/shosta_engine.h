@@ -47,7 +47,7 @@ struct Message {
 struct EngineParams {
     int   n_ctx          = 2048;   // device-adaptive default (MID tier); see DeviceCapabilities
     int   n_threads      = 4;
-    int   n_threads_batch = 0;     // prefill threads; 0 = follow n_threads
+    int   n_threads_batch = 0;     // prefill threads; 0 = use ALL cores (capped at 8)
     int   n_batch        = 256;    // prefill chunk size (bounded transient RAM)
     int   max_new_tokens = 0;      // <= 0 = unlimited: stop only on EOS, abort or
                                    // context exhaustion. A positive value is a
@@ -55,7 +55,10 @@ struct EngineParams {
     float temp           = 0.7f;
     int   top_k          = 20;
     float top_p          = 0.9f;
-    bool  enable_thinking = false; // Qwen3.5 reasoning mode (slow on old CPUs)
+    bool  enable_thinking = false; // reasoning mode (slow on old CPUs)
+    // 0.2.0: experimental quantized (q8_0) K and V cache. Roughly halves KV
+    // memory. OFF by default; never enabled without an explicit user opt-in.
+    bool  kv_cache_q8     = false;
 };
 
 struct MemoryInfo {

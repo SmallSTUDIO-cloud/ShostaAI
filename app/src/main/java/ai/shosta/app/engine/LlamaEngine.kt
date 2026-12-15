@@ -35,6 +35,8 @@ data class EngineParams(
     val topK: Int = 20,
     val topP: Float = 0.9f,
     val enableThinking: Boolean = false,
+    /** Experimental: q8_0 quantized KV cache (K and V). Off unless the user opts in. */
+    val kvCacheQ8: Boolean = false,
 )
 
 /**
@@ -148,6 +150,7 @@ object LlamaEngine {
                     params.nCtx, params.nThreads, params.nBatch,
                     params.temp, params.topK, params.topP,
                     params.enableThinking, params.maxNewTokens,
+                    params.kvCacheQ8,
                     listener,
                 )
             }
@@ -225,8 +228,13 @@ object LlamaEngine {
             }
         }
 
+    @Volatile
+    var lastResetReason: String? = null
+        private set
+
     /** [reason] lands in the native KVTRACE log (plan-004: resets are never silent). */
     suspend fun clearContext(reason: String = "user_clear") = mutex.withLock {
+        lastResetReason = reason
         withContext(Dispatchers.IO) {
             if (handle != 0L) nativeClearContext(handle, reason)
         }
@@ -325,6 +333,7 @@ object LlamaEngine {
         nCtx: Int, nThreads: Int, nBatch: Int,
         temp: Float, topK: Int, topP: Float,
         thinking: Boolean, maxNewTokens: Int,
+        kvCacheQ8: Boolean,
         listener: LoadProgressListener?,
     )
     private external fun nativeStartTurn(handle: Long, roles: Array<String>, contents: Array<String>): Int

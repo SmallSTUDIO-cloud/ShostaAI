@@ -51,7 +51,7 @@ class ModelRepository(private val context: Context) {
         val s = prefs.getString(KEY_MODEL_URI, null) ?: return null
         return RegisteredModel(
             uri = Uri.parse(s),
-            displayName = prefs.getString(KEY_MODEL_DISPLAY, ModelConfig.FILE_NAME) ?: ModelConfig.FILE_NAME,
+            displayName = prefs.getString(KEY_MODEL_DISPLAY, ModelConfig.SAVE_FILE_NAME) ?: ModelConfig.SAVE_FILE_NAME,
             sizeBytes = prefs.getLong(KEY_MODEL_SIZE, -1L),
             verified = prefs.getBoolean(KEY_MODEL_VERIFIED, false),
         )
@@ -62,7 +62,7 @@ class ModelRepository(private val context: Context) {
             .putString(KEY_MODEL_URI, uri.toString())
             .putBoolean(KEY_MODEL_VERIFIED, verified)
             .putLong(KEY_MODEL_SIZE, querySize(uri))
-            .putString(KEY_MODEL_DISPLAY, queryDisplayName(uri) ?: ModelConfig.FILE_NAME)
+            .putString(KEY_MODEL_DISPLAY, queryDisplayName(uri) ?: ModelConfig.SAVE_FILE_NAME)
             .putBoolean(KEY_PERMISSION_LOST, false)
             .apply()
     }

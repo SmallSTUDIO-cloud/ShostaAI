@@ -22,7 +22,7 @@ import android.os.Build
  *  - Every value here is a DEFAULT; the user can always override in Settings.
  */
 
-/** Coarse performance tier of the device. */
+/** Coarse performance tier of the device. Determines allocation caps (0.2.0). */
 enum class DeviceTier { LOW, MID, HIGH }
 
 /** Static snapshot of the device, safe to display in Settings. */
@@ -50,22 +50,26 @@ object DeviceCapabilities {
     // Pure decision logic (unit-tested on the JVM).
     // ------------------------------------------------------------------
 
-    /** Classification thresholds, documented and stable. */
-    internal const val MID_RAM_MB = 3584L      // >= 3.5 GB
-    internal const val HIGH_RAM_MB = 6656L     // >= 6.5 GB
+    /** Classification thresholds, documented and stable (0.2.0). */
+    internal const val MID_RAM_MB = 5_376L     // >= 5.25 GB
+    internal const val HIGH_RAM_MB = 7_424L    // >= 7.25 GB (8/10/12 GB devices land here)
 
     fun classify(totalRamMb: Long, cores: Int, is64Bit: Boolean): DeviceTier {
         if (!is64Bit) return DeviceTier.LOW           // 32-bit: address space is the hard limit
-        if (totalRamMb >= HIGH_RAM_MB && cores >= 8) return DeviceTier.HIGH
+        if (totalRamMb >= HIGH_RAM_MB) return DeviceTier.HIGH
         if (totalRamMb >= MID_RAM_MB) return DeviceTier.MID
         return DeviceTier.LOW
     }
 
-    /** Context window for the tier. KV cache ~56 KB/token: 4096 costs ~230 MB. */
+    /**
+     * Native allocation (KV cache) for the tier. The user can pick any value
+     * within the tier's pick range in Settings; the auto manager never grows
+     * KV past this allocation at runtime (see ContextBudget). KV ~56 KB/token.
+     */
     fun recommendedNCtx(tier: DeviceTier): Int = when (tier) {
-        DeviceTier.LOW -> 1024
-        DeviceTier.MID -> 2048
-        DeviceTier.HIGH -> 4096
+        DeviceTier.LOW -> 6144
+        DeviceTier.MID -> 12288
+        DeviceTier.HIGH -> 20480
     }
 
     /** Decode/prefill threads. Default 4 (bandwidth limits); Settings exposes up to 8 for on-device A/B. */

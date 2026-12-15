@@ -14,6 +14,8 @@ import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.storage.ModelRepository
 import ai.shosta.app.storage.RegisteredModel
 import ai.shosta.app.diagnostics.DeviceCapabilities
+import ai.shosta.app.diagnostics.DeviceTier
+import ai.shosta.app.diagnostics.ContextBudget
 import ai.shosta.app.util.BatteryProbe
 import ai.shosta.app.util.CrashReports
 import ai.shosta.app.util.CpuProbe
@@ -43,6 +45,10 @@ data class SettingsSnapshot(
     val nCtx: Int,
     val nThreads: Int,
     val enableThinking: Boolean,
+    /** 0.2.0: auto token manager. ON by default; user can opt out in Settings. */
+    val autoContext: Boolean,
+    /** 0.2.0 experimental: q8_0 quantized K/V cache. OFF by default. */
+    val kvCacheQ8: Boolean,
 )
 
 data class AppState(
@@ -68,6 +74,10 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = ModelRepository(app)
     private val downloader = ModelDownloader(repo, viewModelScope)
     private val settingsPrefs = app.getSharedPreferences("shosta_settings", Context.MODE_PRIVATE)
+
+    private val KEY_N_CTX = "n_ctx"
+    private val KEY_ALLOC_CTX = "n_ctx_alloc"
+    private val KEY_ALLOC_REASON = "n_ctx_alloc_reason"
 
     // Declaration order matters: _settings (below) is eagerly initialized and
     // its default depends on the device profile. The lazy must be declared
@@ -186,8 +196,14 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         try {
             val treeUri = repo.savedTreeUri()
                 ?: throw IllegalStateException("download folder is unknown - pick it again")
-            val part = repo.findChild(treeUri, ModelConfig.PART_FILE_NAME)
-            val final = repo.findChild(treeUri, ModelConfig.FILE_NAME)
+            val savePart = repo.findChild(treeUri, ModelConfig.SAVE_PART_FILE_NAME)
+            val saveFinal = repo.findChild(treeUri, ModelConfig.SAVE_FILE_NAME)
+            // Legacy names from builds before 0.2.0 (downloaded file kept the
+            // hub-side file name). Adopted in place and renamed to SAVE_FILE_NAME.
+            val legacyPart = repo.findChild(treeUri, ModelConfig.LEGACY_SAVE_FILE_NAME + ".part")
+            val legacyFinal = repo.findChild(treeUri, ModelConfig.LEGACY_SAVE_FILE_NAME)
+            val part = savePart ?: legacyPart
+            val final = saveFinal ?: legacyFinal
             val src = part ?: final
                 ?: throw IllegalStateException("the downloaded file could not be found in the folder")
 
@@ -208,13 +224,22 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
 
-            var registeredUri = src
+            var registeredUri: Uri = src
             if (part != null) {
-                if (final != null) repo.deleteDocument(final) // replace stale/invalid file
-                if (!repo.renameDocument(part, ModelConfig.FILE_NAME)) {
+                // Replace any stale final and rename the staged file to the
+                // user-facing brain name.
+                if (saveFinal != null) repo.deleteDocument(saveFinal)
+                if (legacyFinal != null) repo.deleteDocument(legacyFinal)
+                if (!repo.renameDocument(part, ModelConfig.SAVE_FILE_NAME)) {
                     throw IllegalStateException("could not finalize the model file name")
                 }
-                registeredUri = repo.findChild(treeUri, ModelConfig.FILE_NAME) ?: part
+                registeredUri = repo.findChild(treeUri, ModelConfig.SAVE_FILE_NAME) ?: part
+            } else if (legacyFinal != null) {
+                // Legacy 0.x install: adopt silently and rename to ShostaAI.gguf.
+                if (saveFinal != null) repo.deleteDocument(saveFinal)
+                if (repo.renameDocument(legacyFinal, ModelConfig.SAVE_FILE_NAME)) {
+                    registeredUri = repo.findChild(treeUri, ModelConfig.SAVE_FILE_NAME) ?: legacyFinal
+                }
             }
 
             repo.persistModelPermission(registeredUri)
@@ -239,7 +264,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                     val size = repo.querySize(uri)
                     if (size > 0 && size != ModelConfig.SIZE_BYTES) {
                         throw IllegalStateException(
-                            "this file is ${humanBytes(size)} - the Qwen3.5-2B Q4_K_M model is " +
+                            "this file is ${humanBytes(size)} - the Shosta AI brain is " +
                                 "${humanBytes(ModelConfig.SIZE_BYTES)}. Wrong file?"
                         )
                     }
@@ -273,15 +298,30 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             CrashReports.appendBreadcrumb(app, "loadModel: enter")
             val s = currentSettings()
             val profile = deviceProfile()
+            // 0.2.0 allocator: the KV cache size is chosen from total RAM (tier
+            // table) with a free-RAM fallback chain at load time. Picking it
+            // AFTER the user's n_ctx preference keeps Settings authoritative:
+            // unset preference -> tier default; else the user's pick clamped
+            // to the tier range; then stepped down only if free RAM cannot
+            // hold the KV cache plus OS headroom.
+            val userPick = s.nCtx.takeIf { settingsPrefs.contains(KEY_N_CTX) }
+            val availBytes = (app.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)
+                ?.let { am ->
+                    android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }.availMem
+                } ?: -1L
+            val alloc = ContextBudget.loadAllocContext(profile.tier, userPick, availBytes)
             CrashReports.appendBreadcrumb(
                 app,
-                "loadModel: params nCtx=${s.nCtx} nThreads=${s.nThreads} nBatch=${profile.recommendedNBatch} tier=${profile.tier} abi=${profile.abi} ramMb=${profile.totalRamMb}",
+                "loadModel: alloc nCtx=${alloc.alloc} (requested=${alloc.requested}, fallback=${alloc.fallbackApplied}, availMb=${availBytes / (1024 * 1024)}, tier=${profile.tier}, abi=${profile.abi}, ramMb=${profile.totalRamMb}) - ${alloc.reason}",
             )
+            settingsPrefs.edit().putInt(KEY_ALLOC_CTX, alloc.alloc)
+                .putString(KEY_ALLOC_REASON, alloc.reason).apply()
             val params = EngineParams(
-                nCtx = s.nCtx,
+                nCtx = alloc.alloc,
                 nThreads = s.nThreads,
                 nBatch = profile.recommendedNBatch,
                 enableThinking = s.enableThinking,
+                kvCacheQ8 = s.kvCacheQ8,
             )
             CrashReports.appendBreadcrumb(app, "loadModel: installing crash capture + mapping lib")
             runCatching { LlamaEngine.initCrashCapture(java.io.File(app.filesDir, "crash-native.txt").absolutePath) }
@@ -415,7 +455,7 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun currentSettings(): SettingsSnapshot = SettingsSnapshot(
         nCtx = settingsPrefs.getInt(
-            "n_ctx",
+            KEY_N_CTX,
             runCatching { deviceProfile().recommendedNCtx }.getOrDefault(2048),
         ),
         nThreads = settingsPrefs.getInt(
@@ -423,20 +463,47 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             runCatching { defaultThreads() }.getOrDefault(4),
         ),
         enableThinking = settingsPrefs.getBoolean("enable_thinking", false),
+        autoContext = settingsPrefs.getBoolean("auto_context", true),
+        kvCacheQ8 = settingsPrefs.getBoolean("kv_cache_q8", false),
     )
 
-    fun updateSettings(nCtx: Int? = null, nThreads: Int? = null, enableThinking: Boolean? = null) {
+    /** Allocation (tokens) actually used for the KV cache at last load. */
+    fun allocatedContextSize(): Int = LlamaEngine.contextSize()
+
+    /** Explanation for the allocation choice at last load (for Diagnostics). */
+    fun allocationReason(): String = settingsPrefs.getString(KEY_ALLOC_REASON, null) ?: "not recorded yet"
+
+    /** Tier-appropriate slider range for the context picker. */
+    fun contextPickRange(): IntRange =
+        ContextBudget.pickRangeForTier(runCatching { deviceProfile().tier }.getOrDefault(DeviceTier.LOW))
+
+    fun updateSettings(
+        nCtx: Int? = null,
+        nThreads: Int? = null,
+        enableThinking: Boolean? = null,
+        autoContext: Boolean? = null,
+        kvCacheQ8: Boolean? = null,
+    ) {
         settingsPrefs.edit().apply {
-            nCtx?.let { putInt("n_ctx", it) }
+            nCtx?.let { putInt(KEY_N_CTX, it) }
             nThreads?.let { putInt("n_threads", it) }
             enableThinking?.let { putBoolean("enable_thinking", it) }
+            autoContext?.let { putBoolean("auto_context", it) }
+            kvCacheQ8?.let { putBoolean("kv_cache_q8", it) }
         }.apply()
         _settings.value = currentSettings()
     }
 
-    fun setContextLength(v: Int) = updateSettings(nCtx = v.coerceIn(512, 4096))
+    fun setContextLength(v: Int) = updateSettings(
+        nCtx = ContextBudget.clampPickForTier(
+            runCatching { deviceProfile().tier }.getOrDefault(DeviceTier.LOW),
+            v,
+        ),
+    )
     fun setThreads(v: Int) = updateSettings(nThreads = v.coerceIn(1, 8))
     fun setEnableThinking(v: Boolean) = updateSettings(enableThinking = v)
+    fun setAutoContext(v: Boolean) = updateSettings(autoContext = v)
+    fun setKvCacheQ8(v: Boolean) = updateSettings(kvCacheQ8 = v)
 
     /** Tree URI string for display ("stored in your chosen folder"). */
     fun savedTreeUriString(): String? = repo.savedTreeUri()?.toString()
@@ -444,8 +511,8 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     /** One-line detected-hardware summary for the settings screen. */
     fun deviceCapabilityText(): String =
         deviceProfile().summaryLine() +
-            "\nRecommended: context ${deviceProfile().recommendedNCtx} · " +
-            "${deviceProfile().recommendedThreads} threads · prefill batch ${deviceProfile().recommendedNBatch}" +
+            "\nAdaptive: context 6144 (4 GB) · 12288 (~6 GB) · up to 32768 (8 GB+, your pick) · " +
+            "prefill threads use all cores (max 8); decode ${deviceProfile().recommendedThreads} · prefill batch ${deviceProfile().recommendedNBatch}" +
             "\n(applied automatically until you override them in Settings)"
 
     // ------------------------------------------------------------------
@@ -469,6 +536,27 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             appendLine("Virtual size: ${humanBytes(snap.vmSizeKb * 1024)}")
             if (snap.modelFileBytes > 0) {
                 append("Model file mapped: ${humanBytes(snap.modelFileBytes)}")
+            }
+            // 0.2.0: free RAM and the KV allocation actually in use.
+            val am = getApplication<Application>()
+                .getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
+            val mi = am?.let {
+                android.app.ActivityManager.MemoryInfo().also { info -> it.getMemoryInfo(info) }
+            }
+            if (mi != null) {
+                appendLine()
+                appendLine("Free RAM right now: ${humanBytes(mi.availMem)}")
+                appendLine("Device low-memory flag: ${mi.lowMemory}")
+            }
+            val resetReason = LlamaEngine.lastResetReason
+            if (resetReason != null) {
+                appendLine("Last KV reset: $resetReason")
+            }
+            val ctx = allocatedContextSize()
+            if (ctx > 0) {
+                appendLine()
+                appendLine("KV cache allocated: $ctx tokens (~${humanBytes(ContextBudget.kvEstimateBytes(ctx))}, ${if (currentSettings().kvCacheQ8) "q8_0 requested" else "fp16"})")
+                appendLine("Allocation: ${allocationReason()}")
             }
         }
     }
