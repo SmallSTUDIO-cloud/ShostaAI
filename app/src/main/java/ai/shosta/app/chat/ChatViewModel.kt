@@ -536,8 +536,11 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.IO) { memoryTaskId?.let { memoryStore.save(it, memory) } }
                 if (assembly.droppedMessages > 0) {
                     appendNote(Role.INFO,
-                        "Prompt compacted: ${assembly.droppedMessages} older turn(s) kept in the " +
-                            "local archive but omitted; the working-memory block carries the task.")
+                        "Context is full: dropped ${assembly.droppedMessages} older turn(s) to fit this reply. " +
+                            "The whole remaining conversation is re-read from the start on this turn and the " +
+                            "first token of the next reply can take a while on this device - that is the " +
+                            "engine re-prefilling, not a freeze. Kept turns are not lost: they remain in the " +
+                            "local archive, and the working-memory block carries the task.")
                 }
 
                 try {
