@@ -53,7 +53,7 @@ QUANT="$(cfg QUANTIZATION)"; MODEL="$(cfg MODEL_NAME)"
 [ "$REPO"  = "gguf/Qwen3.5-2B-GGUF" ]   && ok "HF_REPO    = $REPO" || err "HF_REPO is '$REPO'"
 [ "$MODEL" = "Qwen3.5-2B" ]             && ok "MODEL_NAME = $MODEL" || err "MODEL_NAME is '$MODEL'"
 [ "$QUANT" = "Q4_K_M" ]                 && ok "QUANT      = $QUANT" || err "QUANTIZATION is '$QUANT'"
-[ "$DISP"  = "Qwen3.5-2B Q4_K_M" ]      && ok "DISPLAY    = $DISP" || err "DISPLAY_NAME is '$DISP'"
+[ "$DISP"  = "Shosta AI" ]             && ok "DISPLAY    = $DISP" || err "DISPLAY_NAME is '$DISP' (expected Shosta AI since 0.2.0 identity scrub)"
 [ "$SIZE"  = "1312164352" ]             && ok "SIZE_BYTES = $SIZE" || err "SIZE_BYTES is '$SIZE' (spec: 1312164352)"
 check_against_metadata "$SIZE" "$SHA" "ModelConfig"
 

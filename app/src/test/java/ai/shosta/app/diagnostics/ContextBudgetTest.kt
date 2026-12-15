@@ -32,7 +32,9 @@ class ContextBudgetTest {
         assertEquals(20480, ContextBudget.stepUp(16384, 20480))
         assertEquals(12288, ContextBudget.stepUp(8192, 12288))
         assertEquals(12288, ContextBudget.stepUp(12288, 12288)) // never above ceiling
-        assertEquals(32768, ContextBudget.stepUp(20480, 32768))
+        // gentle growth: smallest rung above current, capped by ceiling
+        assertEquals(24576, ContextBudget.stepUp(20480, 32768))
+        assertEquals(32768, ContextBudget.stepUp(24576, 32768))
     }
 
     // ------------------------------------------------------------ tier caps
