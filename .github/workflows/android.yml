@@ -1,0 +1,291 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, "arena/**", "ci/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ---------------------------------------------------------------------
+  # Job 0: fast Kotlin compile check (no NDK/native build). Surfaces
+  # Kotlin + dependency-resolution errors in minutes and uploads the log
+  # as an artifact for diagnosis.
+  # ---------------------------------------------------------------------
+  kotlin-check:
+    name: Kotlin compile check
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36 build-tools;36.0.0
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile main + unit-test Kotlin sources
+        run: |
+          set -o pipefail
+          # Maven Central intermittently fails to resolve from runners
+          # (ModuleVersionNotFoundException for artifacts that exist; the
+          # same commit built fine minutes later). One retry absorbs it;
+          # a deterministic compile error fails both attempts identically.
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon --stacktrace \
+              :app:compileDebugKotlin :app:compileDebugUnitTestKotlin 2>&1 | tee kotlin-check.log; then ok=1; break; fi
+            echo "kotlin-compile gradle invocation failed (attempt $attempt) - retrying once if this was a dependency-fetch flake"
+            sleep 20
+          done
+          [ "$ok" = "1" ]
+
+      - name: Run archive + memory unit tests (plan 004, fast JVM tests)
+        run: |
+          set -o pipefail
+          # Same dependency-fetch retry as the compile step above.
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon --stacktrace \
+              :app:testDebugUnitTest --tests "ai.shosta.app.ui.markdown.MarkdownParserTest" \
+              --tests "ai.shosta.app.ui.markdown.MathTextTest" \
+              --tests "ai.shosta.app.data.archive.ArtifactLedgerTest" \
+              --tests "ai.shosta.app.data.archive.CodeBlockTrackerTest" \
+              --tests "ai.shosta.app.data.archive.ArtifactContinuationTest" \
+              --tests "ai.shosta.app.data.memory.PromptAssemblerTest" \
+              2>&1 | tee markdown-tests.log | tail -30; then ok=1; break; fi
+            echo "markdown-test gradle invocation failed (attempt $attempt) - retrying once"
+            sleep 20
+          done
+          [ "$ok" = "1" ]
+
+      - name: Surface Markdown test failures as annotations
+        if: always()
+        run: python3 scripts/ci-surface-test-failures.py markdown-tests.log
+
+      - name: Surface errors as annotations (log blobs are not always fetchable)
+        if: always()
+        run: |
+          if [ ! -f kotlin-check.log ]; then echo "no log produced"; exit 0; fi
+          # Kotlin compiler errors (e: ...) and dependency/resolution failures,
+          # each as a ::error:: annotation so they are visible via the API.
+          grep -E '^e: ' kotlin-check.log | head -60 | while IFS= read -r line; do
+            echo "::error title=kotlin::${line}"
+          done
+          grep -n -A6 -E "What went wrong|Could not resolve|requires .*compile|FAILURE: Build failed" kotlin-check.log \
+            | head -80 | while IFS= read -r line; do
+              echo "::warning title=gradle::${line}"
+            done
+          tail -40 kotlin-check.log | while IFS= read -r line; do
+            echo "::notice title=log-tail::${line}"
+          done
+
+      - name: Upload kotlin-check log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kotlin-check-log
+          path: kotlin-check.log
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
+  # Job 0b: host unit tests for the native Unicode layer
+  # (app/src/main/cpp/utf8_stream.h - streaming UTF-8 -> UTF-16 decoder and
+  # MUTF-8 conversions used by every JNI string boundary). Pure C++17 logic
+  # with no Android/llama dependencies, so it compiles and runs on the bare
+  # runner in seconds. Guards the P4 "no mojibake for Bengali/Arabic/emoji"
+  # requirement on every push.
+  # ---------------------------------------------------------------------
+  native-utf8-tests:
+    name: Native UTF-8 layer tests (host)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build + run utf8_stream host tests
+        run: bash scripts/run-native-tests.sh
+
+  # ---------------------------------------------------------------------
+  # Job 1: the model spec (exact repo / file / size / SHA-256) must match
+  # the authoritative Hugging Face metadata. Non-negotiable product spec.
+  # ---------------------------------------------------------------------
+  model-spec:
+    name: Model spec verification
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify ModelConfig against Hugging Face API
+        run: bash scripts/verify-model-spec.sh
+
+  # ---------------------------------------------------------------------
+  # Job 2: phase-1 native feasibility proof, automated.
+  # Cross-compiles the pinned llama.cpp revision for BOTH required ABIs
+  # (armeabi-v7a via zig arm-linux-musleabihf, arm64-v8a via
+  # aarch64-linux-musl) and verifies the ELF machine types. This is the
+  # same proof performed locally (see docs/phase1-native-proof.md);
+  # it guards against regressions when the submodule or patches change.
+  # ---------------------------------------------------------------------
+  native-proof:
+    name: Native llama.cpp proof (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [armv7, aarch64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Apply llama.cpp patches (ARMv7 fp16 guard)
+        run: bash scripts/apply-patches.sh
+
+      - name: Cross-build + ELF verification
+        run: bash scripts/native-proof/build-and-verify.sh ${{ matrix.arch }} 3
+
+      - name: Collect proof logs
+        if: always()
+        run: |
+          mkdir -p native-proof-logs
+          find .native-proof -name "*.log" -exec cp {} native-proof-logs/ \; 2>/dev/null || true
+          ls -la .native-proof/${{ matrix.arch }}/build/bin/ > native-proof-logs/bin-listing-${{ matrix.arch }}.txt 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-proof-${{ matrix.arch }}
+          path: native-proof-logs/
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------
+  # Job 3: the actual app. Unit tests + universal APK (both ABIs) + AAB,
+  # with embedded-ELF verification of the packaged native libraries.
+  # ---------------------------------------------------------------------
+  app:
+    name: Build Shosta AI (APK + AAB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK + NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platforms;android-36 build-tools;36.0.0 ndk;29.0.13113456 cmake;3.31.6
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Apply llama.cpp patches (ARMv7 fp16 guard)
+        run: bash scripts/apply-patches.sh
+
+      - name: Unit tests (model spec guard)
+        run: |
+          set -o pipefail
+          # Retry once: the runner intermittently kills the Gradle daemon mid
+          # build (no test actually fails - the VM dies). One retry absorbs it.
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon --stacktrace :app:testDebugUnitTest 2>&1 | tee unit-tests.log; then ok=1; break; fi
+            echo "unit-test gradle invocation failed (attempt $attempt) - retrying once if this was a daemon flake"
+            sleep 10
+          done
+          [ "$ok" = "1" ]
+
+      - name: Surface unit-test failures as annotations
+        if: always()
+        run: python3 scripts/ci-surface-test-failures.py unit-tests.log
+
+      - name: Upload unit-test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-log
+          path: unit-tests.log
+          if-no-files-found: ignore
+
+      - name: Assemble universal APK (debug + release) and AAB
+        run: |
+          set -o pipefail
+          # Same dependency-fetch retry as the compile step above.
+          ok=0
+          for attempt in 1 2; do
+            if ./gradlew --no-daemon --stacktrace assembleDebug assembleRelease bundleRelease 2>&1 | tee build.log; then ok=1; break; fi
+            echo "assemble gradle invocation failed (attempt $attempt) - retrying once if this was a dependency-fetch flake"
+            sleep 20
+          done
+          [ "$ok" = "1" ]
+
+      - name: Surface build errors as annotations
+        if: always()
+        run: |
+          if [ ! -f build.log ]; then echo "no build.log"; exit 0; fi
+          grep -E "CMake Error|CMake Warning|error:|FAILED:|What went wrong|not supported|Unsupported|Unsupported ABI|Could not|license|Execution failed for task|Gradle build daemon|OutOfMemoryError|Out of memory|killed" build.log \
+            | head -60 | while IFS= read -r line; do
+              echo "::error title=gradle-native::${line}"
+            done
+          grep -n -B2 -A8 "FAILURE: Build failed" build.log | head -40 | while IFS= read -r line; do
+            echo "::warning title=gradle::${line}"
+          done
+          echo "::group::build.log tail"
+          tail -40 build.log
+          echo "::endgroup::"
+
+      - name: Verify packaged ABIs + ELF machine types in the release APK
+        run: |
+          python3 scripts/verify-apk-ab.py "$(ls app/build/outputs/apk/release/*.apk | head -1)"
+          python3 scripts/verify-apk-ab.py "$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-build-log
+          path: build.log
+          if-no-files-found: ignore
+
+      - name: Upload universal APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: shosta-ai-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload AAB (future Play distribution)
+        uses: actions/upload-artifact@v4
+        with:
+          name: shosta-ai-aab
+          path: app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
+# CI note (2026-12-14): run 49363792215 failed on transient Maven Central
+# fetches (repo.maven.apache.org unreachable), not on source. Re-triggering
+# with this no-op; keep as marker that the failure was infrastructure.
