@@ -1,0 +1,34 @@
+# Gradle
+.gradle/
+build/
+local.properties
+.kotlin/
+
+# Android
+*.apk
+*.aab
+*.ap_
+*.dex
+release/
+debug/
+.cxx/
+
+# Native build outputs
+out/
+obj/
+native-build/
+.native-proof/
+third_party/llama.cpp/build*/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Test artifacts / logs
+artifacts/
+*.log
