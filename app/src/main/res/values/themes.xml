@@ -1,11 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.ShostaAI" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">@android:color/white</item>
+    <!-- AMOLED black splash/host window; Compose supplies the real theme. -->
+    <style name="Theme.ShostaAI" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#050505</item>
+        <item name="android:statusBarColor">#050505</item>
+        <item name="android:navigationBarColor">#050505</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
     </style>
 
-    <style name="Theme.ShostaAI.CrashReporter" parent="android:Theme.Material.Light.Dialog">
-        <item name="android:windowBackground">@android:color/white</item>
-        <item name="android:dialogTheme">@style/Theme.ShostaAI.CrashReporter</item>
+    <style name="Theme.ShostaAI.CrashReporter" parent="android:Theme.Material.Dialog">
+        <item name="android:windowBackground">#050505</item>
+        <item name="android:textColorPrimary">#F5F5F7</item>
     </style>
 </resources>

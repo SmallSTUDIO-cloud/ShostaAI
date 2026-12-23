@@ -94,7 +94,7 @@ class GenerationService : Service() {
         return builder
             .setContentTitle("Shosta AI")
             .setContentText("Generating answer…")
-            .setSmallIcon(R.drawable.ic_shosta_logo)
+            .setSmallIcon(R.drawable.ic_shosta_notif)
             .setOngoing(true)
             .build()
     }

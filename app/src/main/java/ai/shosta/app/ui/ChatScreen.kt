@@ -59,10 +59,9 @@ fun ChatArea(
             verticalArrangement = Arrangement.Center,
         ) {
             Icon(
-                painter = painterResource(R.drawable.ic_shosta_logo),
+                painter = painterResource(R.drawable.ic_shosta_mark),
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f),
-                modifier = Modifier.size(64.dp),
+                modifier = Modifier.size(72.dp),
             )
             Spacer(Modifier.height(16.dp))
             Text(

@@ -12,6 +12,7 @@ import androidx.activity.viewModels
 import ai.shosta.app.chat.ChatViewModel
 import ai.shosta.app.ui.MainScreen
 import ai.shosta.app.ui.theme.ShostaTheme
+import ai.shosta.app.ui.theme.themeModeFromPref
 import ai.shosta.app.viewmodel.ModelManagerViewModel
 
 class MainActivity : ComponentActivity() {
@@ -52,8 +53,12 @@ class MainActivity : ComponentActivity() {
         ) {
             requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+        val themeMode = themeModeFromPref(
+            getSharedPreferences("shosta_settings", android.content.Context.MODE_PRIVATE)
+                .getString("theme_mode", "system"),
+        )
         setContent {
-            ShostaTheme {
+            ShostaTheme(mode = themeMode) {
                 MainScreen(
                     modelVm = modelVm,
                     chatVm = chatVm,

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Shosta AI</string>
+    <string name="tagline">Offline AI. For Everyone.</string>
 
     <!-- Model identity (must match docs and CI verification) -->
     <string name="model_display_name">Shosta AI</string>
