@@ -7,7 +7,6 @@ import ai.shosta.app.download.formatSpeed
 import ai.shosta.app.download.humanBytes
 import ai.shosta.app.viewmodel.AppState
 import ai.shosta.app.ui.components.OrbNetwork
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
