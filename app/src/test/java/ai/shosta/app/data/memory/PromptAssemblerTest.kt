@@ -212,4 +212,35 @@ class PromptAssemblerTest {
         assertEquals(1, mem.artifacts.count { it.startsWith("7 ") })
         assertTrue(mem.artifacts[0].contains("bbb"))
     }
+
+    @Test
+    fun personaDirectiveIsEmbeddedOnlyInLatestUserMessage() {
+        val assembler = PromptAssembler({ 1 }, 1024)
+        val directive = Persona.directive(ResponseStyle.FRIENDLY, TaskMode.TEACHER)
+        val memory = WorkingMemory()
+        val history = listOf(
+            "user" to "older question",
+            "assistant" to "older answer",
+            "user" to "latest question",
+        )
+        val a = assembler.assemble(memory, history, embedMemory = false, personaDirective = directive)
+        val fenced = a.messages.last().second
+        val older = a.messages.first().second
+        assertTrue("latest user message carries the persona fence", fenced.startsWith(directive))
+        assertTrue("latest text is preserved", fenced.endsWith("latest question"))
+        assertFalse("older user message is untouched", older.contains(Persona.FENCE_OPEN))
+    }
+
+    @Test
+    fun blankPersonaDirectiveEmbedsNothing() {
+        val assembler = PromptAssembler({ 1 }, 1024)
+        val memory = WorkingMemory()
+        val a = assembler.assemble(
+            memory,
+            listOf("user" to "hello"),
+            embedMemory = false,
+            personaDirective = "",
+        )
+        assertEquals("hello", a.messages.last().second)
+    }
 }

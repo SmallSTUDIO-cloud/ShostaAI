@@ -105,6 +105,14 @@ class PromptAssembler(
         /** >1 shrinks the transcript budget (used by the CONTEXT_OVERFLOW retry). */
         reserveMultiplier: Float = 1f,
         embedMemory: Boolean = true,
+        /**
+         * Fenced persona directive (response style + task mode) built by
+         * [Persona.directive]; "" (defaults) or blank embeds nothing. Kept
+         * prefix-stable exactly like the memory fence: only the latest user
+         * message carries it, historical messages keep whatever fences they
+         * were sent with.
+         */
+        personaDirective: String = "",
     ): Assembly {
         require(history.isNotEmpty()) { "empty history" }
         require(history.last().first == "user") { "history must end with the latest user message" }
@@ -119,18 +127,19 @@ class PromptAssembler(
         //    without adding information.
         val compactedMemory = memory.compactToBudget(memBudget, tokenCounter)
         val inlineBlock = if (!embedMemory || compactedMemory.isBlank()) "" else memoryInlineBlock(compactedMemory)
+        val personaTokens = if (personaDirective.isBlank()) 0 else tokenCounter(personaDirective)
         val memoryTokens = if (inlineBlock.isEmpty()) 0 else tokenCounter(inlineBlock)
 
-        val transcriptBudget = (nCtx - reserve - memoryTokens).coerceAtLeast(0)
+        val transcriptBudget = (nCtx - reserve - memoryTokens - personaTokens).coerceAtLeast(0)
 
         // 2) Greedily include transcript messages from the newest backwards.
         val included = ArrayDeque<Pair<String, String>>()
         var used = 0
         for (i in history.indices.reversed()) {
             val msg = history[i]
-            // The latest user message carries the inline memory block.
+            // The latest user message carries the inline memory + persona blocks.
             val t = tokenCounter(msg.second) + PER_MESSAGE_OVERHEAD +
-                if (i == history.lastIndex) memoryTokens else 0
+                if (i == history.lastIndex) memoryTokens + personaTokens else 0
             if (used + t <= transcriptBudget) {
                 included.addFirst(msg)
                 used += t
@@ -153,10 +162,13 @@ class PromptAssembler(
             occ = (memoryTokens + used).toFloat() / nCtx
         }
 
-        // 4) Embed the memory block into the LATEST user message only.
+        // 4) Embed memory + persona blocks into the LATEST user message only.
         val assembled = list.mapIndexed { idx, msg ->
-            if (idx == list.lastIndex && msg.first == "user" && inlineBlock.isNotEmpty()) {
-                msg.copy(second = inlineBlock + msg.second)
+            if (idx == list.lastIndex && msg.first == "user") {
+                var text = msg.second
+                if (inlineBlock.isNotEmpty()) text = inlineBlock + text
+                if (personaDirective.isNotBlank()) text = personaDirective + text
+                msg.copy(second = text)
             } else {
                 msg
             }
@@ -164,7 +176,7 @@ class PromptAssembler(
 
         // Memory changes NEVER invalidate the prefix: the old inline block is
         // frozen inside the historical user message. Only dropping turns does.
-        val promptTokens = memoryTokens + used
+        val promptTokens = memoryTokens + personaTokens + used
         val needsKvReset = (history.size - list.size) > 0
         return Assembly(
             messages = assembled,

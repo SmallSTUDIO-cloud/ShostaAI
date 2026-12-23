@@ -61,10 +61,13 @@ fun MainScreen(
     val messages by chatVm.messages.asComposeState()
     val generating by chatVm.generating.asComposeState()
     val canContinue by chatVm.canContinue.asComposeState()
+    val responseStyle by chatVm.responseStyle.asComposeState()
+    val taskMode by chatVm.taskMode.asComposeState()
 
     var setupDialogVisible by rememberSaveable { mutableStateOf(true) }
     var settingsVisible by rememberSaveable { mutableStateOf(false) }
     var clearConfirmVisible by rememberSaveable { mutableStateOf(false) }
+    var personaVisible by rememberSaveable { mutableStateOf(false) }
 
     val phase = state.phase
 
@@ -116,6 +119,8 @@ fun MainScreen(
                         onStop = { chatVm.stop() },
                         canContinue = canContinue,
                         onContinueTask = { chatVm.continueTask() },
+                        personaLabel = ai.shosta.app.data.memory.Persona.label(responseStyle, taskMode),
+                        onOpenPersona = { personaVisible = true },
                     )
                 }
             },
@@ -185,6 +190,16 @@ fun MainScreen(
             )
         }
 
+
+        if (personaVisible) {
+            PersonaSheet(
+                style = responseStyle,
+                mode = taskMode,
+                onSelectStyle = { chatVm.setResponseStyle(it) },
+                onSelectMode = { chatVm.setTaskMode(it) },
+                onDismiss = { personaVisible = false },
+            )
+        }
 
         if (settingsVisible) {
             SettingsSheet(

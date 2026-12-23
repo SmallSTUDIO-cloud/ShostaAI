@@ -5,6 +5,9 @@ import ai.shosta.app.data.archive.ArtifactStore
 import ai.shosta.app.data.archive.CodeBlockTracker
 import ai.shosta.app.data.archive.TranscriptDb
 import ai.shosta.app.data.memory.PromptAssembler
+import ai.shosta.app.data.memory.Persona
+import ai.shosta.app.data.memory.ResponseStyle
+import ai.shosta.app.data.memory.TaskMode
 import ai.shosta.app.data.memory.PromptTooLongException
 import ai.shosta.app.data.memory.TaskIntent
 import ai.shosta.app.data.memory.WorkingMemory
@@ -113,6 +116,37 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     private val deviceTier by lazy {
         runCatching { DeviceCapabilities.detect(app).tier }.getOrDefault(DeviceTier.MID)
     }
+    // ------------------------------------------------------------------
+    // Persona (build 2.0): 4 response styles x 6 task modes. NOT different
+    // models - the single Qwen3.5-2B brain answers in every combination;
+    // only the fenced directive framing changes (see data/memory/Persona.kt).
+    // ------------------------------------------------------------------
+    private val _responseStyle = MutableStateFlow(
+        Persona.styleFromPref(autoCtxPrefs.getString(Persona.KEY_STYLE, null)),
+    )
+    val responseStyle: StateFlow<ResponseStyle> = _responseStyle.asStateFlow()
+
+    private val _taskMode = MutableStateFlow(
+        Persona.modeFromPref(autoCtxPrefs.getString(Persona.KEY_MODE, null)),
+    )
+    val taskMode: StateFlow<TaskMode> = _taskMode.asStateFlow()
+
+    fun setResponseStyle(style: ResponseStyle) {
+        autoCtxPrefs.edit().putString(Persona.KEY_STYLE, style.name).apply()
+        _responseStyle.value = style
+    }
+
+    fun setTaskMode(mode: TaskMode) {
+        autoCtxPrefs.edit().putString(Persona.KEY_MODE, mode.name).apply()
+        _taskMode.value = mode
+    }
+
+    /** Fenced directive for the assembler ("" when defaults are selected). */
+    private fun personaDirective(): String =
+        Persona.directive(_responseStyle.value, _taskMode.value)
+
+    fun personaLabel(): String = Persona.label(_responseStyle.value, _taskMode.value)
+
     private val _effectiveContextBudget = MutableStateFlow(0)
     val effectiveContextBudget: StateFlow<Int> = _effectiveContextBudget.asStateFlow()
     private val _contextBudgetInfo = MutableStateFlow("auto context: waiting for first poll")
@@ -511,9 +545,10 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 val nCtx = effectiveContextBudgetSnapshot()
                 val assembler = PromptAssembler({ t -> LlamaEngine.countTokens(t) }, nCtx)
 
+                val persona = personaDirective()
                 fun assembleOnce(multiplier: Float) =
                     assembler.assemble(memory, history, reserveMultiplier = multiplier,
-                        embedMemory = embedMemory)
+                        embedMemory = embedMemory, personaDirective = persona)
 
                 var assembly = try {
                     assembleOnce(1f)
@@ -833,6 +868,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                         history + listOf("user" to resumeContext),
                         reserveMultiplier = 1f,
                         embedMemory = true,
+                        personaDirective = personaDirective(),
                     )
                 } catch (e: PromptTooLongException) {
                     archiveFinalize(aiDbId, "(resume prompt exceeded the context window)")

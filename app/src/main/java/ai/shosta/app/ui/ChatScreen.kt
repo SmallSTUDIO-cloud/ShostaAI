@@ -249,6 +249,8 @@ fun InputBar(
     onStop: () -> Unit,
     canContinue: Boolean = false,
     onContinueTask: () -> Unit = {},
+    personaLabel: String? = null,
+    onOpenPersona: (() -> Unit)? = null,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
 
@@ -267,6 +269,28 @@ fun InputBar(
             ) {
                 TextButton(onClick = onContinueTask) {
                     Text("Continue task", style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+        // Persona pill: current framing for the next turn ("General Chat · General").
+        if (personaLabel != null && onOpenPersona != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.Start,
+            ) {
+                TextButton(
+                    onClick = onOpenPersona,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        horizontal = 10.dp, vertical = 2.dp,
+                    ),
+                ) {
+                    Text(
+                        personaLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }
