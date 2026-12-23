@@ -1151,6 +1151,53 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------------
+    // History drawer: list sealed past sessions and switch to one.
+    // ------------------------------------------------------------------
+
+    /** Sealed sessions ("chats"), newest first. Read-only snapshot. */
+    fun historySessions(): List<TranscriptDb.SealedSession> =
+        runCatching { archive.listSealedSessions() }.getOrDefault(emptyList())
+
+    /**
+     * Switch to an earlier chat. The current live view is sealed first
+     * (nothing is lost), the chosen batch is unsealed and replaces the
+     * visible list. KV state is cleared - the restored chat becomes the
+     * new prefix via the normal restore path.
+     */
+    fun openHistorySession(sealedMs: Long) {
+        if (_generating.value) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val switched = runCatching { archive.switchToSealedSession(sealedMs) }
+                .getOrElse { e ->
+                    Log.e("ShostaArchive", "switch to sealed session failed", e)
+                    0
+                }
+            if (switched == 0) {
+                appendNote(Role.INFO, "That archived chat is empty.")
+                return@launch
+            }
+            val rows = runCatching { archive.loadLiveMessages() }.getOrDefault(emptyList())
+            // Replace, never merge: switching chats starts from a clean view.
+            _messages.value = rows.mapNotNull { row ->
+                val role = runCatching { Role.valueOf(row.role) }.getOrNull()
+                    ?: return@mapNotNull null
+                ChatMessage(id = row.id, role = role, text = row.text)
+            }
+            val maxId = _messages.value.maxOfOrNull { it.id } ?: 0L
+            if (maxId > 0) idSeq.updateAndGet { maxOf(it, maxId) }
+            rebuildPrefixFromTranscript()
+            reattachSuppressed = false
+            runCatching { LlamaEngine.clearContext("history_switch") }
+            memory = WorkingMemory()
+            memoryTaskId = null
+            refreshCanContinue()
+        }
+    }
+
+    /** Start a fresh chat (the current one is sealed into the archive). */
+    fun startNewChat() = clearConversation()
+
     /** Clears the conversation and the native KV/recurrent state. */
     fun clearConversation(onCleared: () -> Unit = {}) {
         generationJob?.cancel()

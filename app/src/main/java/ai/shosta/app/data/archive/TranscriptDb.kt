@@ -172,6 +172,68 @@ class TranscriptDb private constructor(context: Context) :
         )
     }
 
+    // ------------------------------------------------------------------
+    // History drawer support: sealed sessions grouped by their seal time.
+    // Each "clear chat" seals the live rows under one sealed_ms value, so a
+    // sealed_ms batch IS one past session. Restoring unseals the batch
+    // (never copies, never deletes).
+    // ------------------------------------------------------------------
+
+    data class SealedSession(
+        val sealedMs: Long,
+        val startedMs: Long,
+        val messageCount: Int,
+        val title: String,
+    )
+
+    @Synchronized
+    fun listSealedSessions(limit: Int = 50): List<SealedSession> {
+        val db = openAndReady()
+        val out = mutableListOf<SealedSession>()
+        val cur = db.rawQuery(
+            """
+            SELECT s.sealed_ms, MIN(s.created_ms), COUNT(*),
+                   (SELECT t.text FROM transcript_messages t
+                    WHERE t.sealed_ms = s.sealed_ms
+                    ORDER BY (t.role = 'USER') DESC, t.id ASC
+                    LIMIT 1)
+            FROM transcript_messages s
+            WHERE s.sealed_ms IS NOT NULL
+            GROUP BY s.sealed_ms
+            ORDER BY s.sealed_ms DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        )
+        cur.use { while (it.moveToNext()) {
+            val title = it.getString(3)?.replace('\n', ' ')?.trim()
+            out += SealedSession(
+                sealedMs = it.getLong(0),
+                startedMs = it.getLong(1),
+                messageCount = it.getInt(2),
+                title = if (title.isNullOrBlank()) "Chat" else title.take(90),
+            )
+        } }
+        return out
+    }
+
+    /**
+     * Seal whatever is live right now (no-op when the view is empty), then
+     * unseal the chosen historical batch. Returns how many messages were
+     * moved back into the live view (0 = sealed id not found or empty).
+     */
+    @Synchronized
+    fun switchToSealedSession(sealedMs: Long): Int {
+        val db = openAndReady()
+        val sealNow = ContentValues().apply { put("sealed_ms", System.currentTimeMillis()) }
+        db.update("transcript_messages", sealNow, "sealed_ms IS NULL", null)
+        val unseal = ContentValues().apply { putNull("sealed_ms") }
+        return db.update(
+            "transcript_messages", unseal,
+            "sealed_ms = ?", arrayOf(sealedMs.toString()),
+        )
+    }
+
     @Synchronized
     fun countsForReport(): Pair<Int, Int> {
         fun count(where: String?): Int {

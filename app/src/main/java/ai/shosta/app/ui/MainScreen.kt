@@ -44,7 +44,14 @@ import ai.shosta.app.ModelConfig
 import ai.shosta.app.R
 import ai.shosta.app.chat.ChatViewModel
 import ai.shosta.app.download.DownloadState
+import ai.shosta.app.data.archive.TranscriptDb
 import ai.shosta.app.ui.theme.StatusColors
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import ai.shosta.app.viewmodel.AppState
 import ai.shosta.app.viewmodel.ModelManagerViewModel
 import ai.shosta.app.viewmodel.ModelPhase
@@ -69,12 +76,43 @@ fun MainScreen(
     var clearConfirmVisible by rememberSaveable { mutableStateOf(false) }
     var personaVisible by rememberSaveable { mutableStateOf(false) }
 
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var sessions by remember { mutableStateOf<List<TranscriptDb.SealedSession>>(emptyList()) }
+    LaunchedEffect(drawerState.isOpen) {
+        if (drawerState.isOpen) sessions = chatVm.historySessions()
+    }
+
     val phase = state.phase
 
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            HistoryDrawerContent(
+                sessions = sessions,
+                onNewChat = {
+                    scope.launch { drawerState.close() }
+                    chatVm.startNewChat()
+                },
+                onOpenSession = { sealedMs ->
+                    scope.launch { drawerState.close() }
+                    chatVm.openHistorySession(sealedMs)
+                },
+            )
+        },
+    ) {
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
                 TopAppBar(
+                    navigationIcon = {
+                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_menu),
+                                contentDescription = "History",
+                            )
+                        }
+                    },
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
@@ -222,7 +260,7 @@ fun MainScreen(
                         Text("Clear conversation?", style = MaterialTheme.typography.titleLarge)
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            "Deletes all messages. The model stays loaded and ready.",
+                            "Starts a fresh chat. Archived copies stay on this phone and show up in History. The model stays loaded and ready.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -243,6 +281,7 @@ fun MainScreen(
             }
         }
     }
+}
 }
 
 // -----------------------------------------------------------------------
