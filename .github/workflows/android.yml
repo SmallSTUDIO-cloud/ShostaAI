@@ -206,6 +206,9 @@ jobs:
       - name: Apply llama.cpp patches (ARMv7 fp16 guard)
         run: bash scripts/apply-patches.sh
 
+      - name: Fetch sherpa-onnx native libraries (voice engine)
+        run: bash scripts/fetch-sherpa-onnx.sh
+
       - name: Unit tests (model spec guard)
         run: |
           set -o pipefail

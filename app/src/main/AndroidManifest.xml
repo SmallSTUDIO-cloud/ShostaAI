@@ -9,6 +9,9 @@
         tracking SDKs in this application.
     -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Offline voice (Chunk 6): microphone capture for on-device speech
+         recognition. Audio never leaves the device. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Keeps on-device answer generation schedulable when the app is
          backgrounded or the screen is off (Android 11+ freezes cached

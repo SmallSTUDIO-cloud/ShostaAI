@@ -281,8 +281,10 @@ emulator) — to be executed and recorded in `docs/`:
 ## Known limitations (prototype)
 
 - CPU inference only (no Adreno/GPU assumptions, no OpenCL/Vulkan backends).
-- Single model, single conversation; no voice/vision/personalization/accounts
-  (explicitly out of scope for prototype 001).
+- Single model, single conversation; no vision/personalization/accounts
+  (out of scope for prototype 001). Voice input/output (Bangla + English,
+  on-device) landed in build 2.0 (Chunk 6) but is unverified on hardware —
+  see `docs/adr/0009-offline-voice-implementation.md`.
 - Release build is debug-signed for sideloading; use a real upload key before
   any store distribution.
 - Model licensing: the underlying GGUF weights are downloaded by the user

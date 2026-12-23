@@ -12,6 +12,8 @@ import ai.shosta.app.data.memory.PromptTooLongException
 import ai.shosta.app.data.memory.TaskIntent
 import ai.shosta.app.data.memory.WorkingMemory
 import ai.shosta.app.data.memory.WorkingMemoryStore
+import ai.shosta.app.voice.VoiceController
+import ai.shosta.app.voice.VoiceInstallState
 import ai.shosta.app.service.GenerationService
 import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.diagnostics.ContextBudget
@@ -142,6 +144,34 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     /** Fenced directive for the assembler ("" when defaults are selected). */
+    // ------------------------------------------------------------------
+    // Offline voice (build 2.0, Chunk 6): Bangla + English STT/TTS through
+    // sherpa-onnx. Models are optional downloads (Settings -> Voice); when
+    // they are not installed the mic/speaker affordances degrade to an
+    // honest "install voice packs" message - never a crash, never silent
+    // failure. Audio never leaves the device.
+    // ------------------------------------------------------------------
+    private val voiceController by lazy { VoiceController(app, viewModelScope) }
+
+    val voiceState: StateFlow<VoiceController.UiState> get() = voiceController.state
+    val voiceInstallState: StateFlow<VoiceInstallState> get() = voiceController.installState
+    val voiceTranscript: StateFlow<String?> get() = voiceController.transcript
+
+    fun refreshVoiceState() = voiceController.refresh()
+    fun clearVoiceError() = voiceController.clearError()
+    fun setVoiceLanguage(lang: String) = voiceController.setLanguage(lang)
+    fun voiceStartStop() = voiceController.startListening()
+    fun voiceCancelListening() = voiceController.cancelListening()
+    fun voiceStopAndTranscribe() = voiceController.stopListeningAndTranscribe()
+    fun consumeVoiceTranscript() = voiceController.consumeTranscript()
+    fun speakText(text: String) = voiceController.speak(text)
+    fun stopSpeaking() = voiceController.stopSpeaking()
+    fun setSpeakReplies(enabled: Boolean) = voiceController.setSpeakReplies(enabled)
+    fun installVoicePacks() = voiceController.installPacks()
+    fun cancelVoiceInstall() = voiceController.cancelInstall()
+    fun uninstallVoicePacks() = voiceController.uninstallPacks()
+    fun voiceTtsReady(): Boolean = voiceController.ttsReady()
+
     private fun personaDirective(): String =
         Persona.directive(_responseStyle.value, _taskMode.value)
 
@@ -699,6 +729,11 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                 lastEmbeddedMemoryFingerprint = memoryFingerprint(assembly.memory)
                 codeTracker.finish()?.let { block -> recordArtifact(block) }
 
+                // Chunk 6: speak the finished reply aloud when the user opted in.
+                if (voiceController.speakRepliesEnabled() && builder.isNotEmpty() && voiceTtsReady()) {
+                    voiceController.speakIfIdle(builder.toString())
+                }
+
                 // P5-D: user-visible streaming latency, separated from native
                 // inference speed (which the engine logs as ShostaEngine lines).
                 Log.i(
@@ -1167,6 +1202,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
      */
     fun openHistorySession(sealedMs: Long) {
         if (_generating.value) return
+        voiceController.stopAll()
         viewModelScope.launch(Dispatchers.IO) {
             val switched = runCatching { archive.switchToSealedSession(sealedMs) }
                 .getOrElse { e ->
@@ -1200,6 +1236,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     /** Clears the conversation and the native KV/recurrent state. */
     fun clearConversation(onCleared: () -> Unit = {}) {
+        voiceController.stopAll()
         generationJob?.cancel()
         LlamaEngine.abort()
         GenerationService.stop(app)
@@ -1237,6 +1274,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         // task removal). Stop the foreground service so no ongoing
         // notification is left behind for a generation that is over. The
         // archive already holds the partial stream for the next launch.
+        voiceController.release()
         LlamaEngine.abort()
         GenerationService.stop(app)
         super.onCleared()

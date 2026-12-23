@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Verify a built APK packages libshosta_ai.so for BOTH required ABIs.
+"""Verify a built APK packages libshosta_ai.so + the voice native libraries for BOTH required ABIs.
 
 Usage: verify-apk-ab.py path/to/app.apk
 
-Checks the zip contents for lib/armeabi-v7a/libshosta_ai.so and
-lib/arm64-v8a/libshosta_ai.so and reads each embedded ELF header to confirm
+Checks the zip contents for the llama.cpp engine lib and the sherpa-onnx
+voice libs for both ABIs and reads each embedded ELF header to confirm
 e_machine (0x28 for ARMv7, 0xb7 for AArch64). Exits non-zero on failure.
 """
 import struct
@@ -14,6 +14,12 @@ import zipfile
 WANT = {
     "lib/armeabi-v7a/libshosta_ai.so": 0x28,
     "lib/arm64-v8a/libshosta_ai.so": 0xB7,
+    # Offline voice engine (Chunk 6): prebuilt sherpa-onnx + onnxruntime,
+    # fetched by scripts/fetch-sherpa-onnx.sh into jniLibs/ at build time.
+    "lib/armeabi-v7a/libsherpa-onnx-jni.so": 0x28,
+    "lib/arm64-v8a/libsherpa-onnx-jni.so": 0xB7,
+    "lib/armeabi-v7a/libonnxruntime.so": 0x28,
+    "lib/arm64-v8a/libonnxruntime.so": 0xB7,
 }
 
 

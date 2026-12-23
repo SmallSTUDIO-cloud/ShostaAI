@@ -10,3 +10,4 @@
 | [0006](0006-offline-voice-mandatory.md) | Offline Bangla+English STT/TTS are first-release requirements | accepted | 2026-12-23 |
 | [0007](0007-vision-disabled.md) | Vision stays disabled until verified on the single brain | accepted | 2026-12-23 |
 | [0008](0008-signing-github-secrets.md) | Production signing via GitHub Actions Secrets; committed prototype key retired | proposed | 2026-12-23 |
+| [0009](0009-offline-voice-implementation.md) | Offline voice via sherpa-onnx + GitHub-release packs | accepted (device QA pending) | 2026-12-23 |

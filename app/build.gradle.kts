@@ -130,4 +130,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+
+    // Voice (Chunk 6): tar.bz2 extraction of the offline voice packs.
+    implementation("org.apache.commons:commons-compress:1.27.1")
 }

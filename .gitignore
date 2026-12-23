@@ -32,3 +32,6 @@ __pycache__/
 # Test artifacts / logs
 artifacts/
 *.log
+
+# sherpa-onnx prebuilt native libraries (fetched by scripts/fetch-sherpa-onnx.sh)
+app/src/main/jniLibs/

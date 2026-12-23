@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -56,6 +57,8 @@ fun SettingsSheet(
     onDismiss: () -> Unit,
     onPickFolder: () -> Unit,
     onPickModelFile: () -> Unit,
+    voiceState: ai.shosta.app.voice.VoiceController.UiState,
+    voiceInstallState: ai.shosta.app.voice.VoiceInstallState,
 ) {
     val state by vm.state.asComposeState()
     val settings by vm.settings.asComposeState()
@@ -275,6 +278,96 @@ fun SettingsSheet(
             ) { Text("Restore previous closed chat") }
             Spacer(Modifier.height(10.dp))
 
+            // ------------------------------------------------------ voice -
+            SettingsSection("Voice")
+            Text(
+                "Bangla + English offline speech — recognition and synthesis run " +
+                    "entirely on this phone. Audio never leaves the device.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text("Voice language", fontWeight = FontWeight.Medium)
+            Spacer(Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = voiceState.language == ai.shosta.app.voice.VoicePacks.LANG_BN,
+                    onClick = { chatVm.setVoiceLanguage(ai.shosta.app.voice.VoicePacks.LANG_BN) },
+                    label = { Text("বাংলা") },
+                )
+                FilterChip(
+                    selected = voiceState.language == ai.shosta.app.voice.VoicePacks.LANG_EN,
+                    onClick = { chatVm.setVoiceLanguage(ai.shosta.app.voice.VoicePacks.LANG_EN) },
+                    label = { Text("English") },
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Speak replies aloud", fontWeight = FontWeight.Medium)
+                    Text(
+                        "Each finished answer is read out in the selected voice.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = voiceState.speakReplies,
+                    onCheckedChange = { chatVm.setSpeakReplies(it) },
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            when (val install = voiceInstallState) {
+                is ai.shosta.app.voice.VoiceInstallState.Running -> {
+                    InfoRow("Downloading", "${install.packIndex + 1}/${install.packCount} · ${install.packTitle}")
+                    LinearProgressIndicatorCompat(install.fraction)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "${ai.shosta.app.download.humanBytes(install.bytesReceived)} of ${ai.shosta.app.download.humanBytes(install.bytesTotal)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = { chatVm.cancelVoiceInstall() }) { Text("Cancel download") }
+                }
+                is ai.shosta.app.voice.VoiceInstallState.Completed -> {
+                    InfoRow("Voice packs", "Installed")
+                    TextButton(onClick = { chatVm.uninstallVoicePacks() }) {
+                        Text("Remove voice packs", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+                is ai.shosta.app.voice.VoiceInstallState.Error -> {
+                    InfoRow("Voice packs", "Download failed")
+                    Text(
+                        install.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(onClick = { chatVm.installVoicePacks() }) { Text("Retry") }
+                }
+                ai.shosta.app.voice.VoiceInstallState.Idle -> {
+                    if (voiceState.packsInstalled) {
+                        InfoRow("Voice packs", "Installed for this language")
+                        TextButton(onClick = { chatVm.uninstallVoicePacks() }) {
+                            Text("Remove voice packs", color = MaterialTheme.colorScheme.error)
+                        }
+                    } else {
+                        InfoRow("Voice packs", "Not installed")
+                        Text(
+                            "One-time download, ~${ai.shosta.app.download.humanBytes(ai.shosta.app.voice.VoicePacks.TOTAL_BYTES)}. Wi-Fi recommended.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Button(onClick = { chatVm.installVoicePacks() }) {
+                            Text("Download voice packs")
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+
             // ------------------------------------------------ diagnostic -
             SettingsSection("Diagnostics")
             Surface2 {
@@ -387,4 +480,12 @@ private fun InfoRow(label: String, value: String) {
             fontWeight = FontWeight.Medium,
         )
     }
+}
+
+@Composable
+private fun LinearProgressIndicatorCompat(fraction: Float) {
+    androidx.compose.material3.LinearProgressIndicator(
+        progress = { fraction.coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxWidth(),
+    )
 }

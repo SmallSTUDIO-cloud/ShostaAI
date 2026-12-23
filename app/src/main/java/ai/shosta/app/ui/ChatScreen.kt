@@ -27,6 +27,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import android.content.pm.PackageManager
 import ai.shosta.app.ui.markdown.MarkdownContent
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +54,9 @@ fun ChatArea(
     messages: List<ChatMessage>,
     generating: Boolean,
     modifier: Modifier = Modifier,
+    speakState: ai.shosta.app.voice.VoiceController.UiState? = null,
+    onSpeak: ((String) -> Unit)? = null,
+    onStopSpeaking: (() -> Unit)? = null,
 ) {
     if (messages.isEmpty()) {
         Column(
@@ -127,13 +135,18 @@ fun ChatArea(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(messages, key = { it.id }) { msg ->
-            ChatBubble(msg)
+            ChatBubble(msg, speakState, onSpeak, onStopSpeaking)
         }
     }
 }
 
 @Composable
-private fun ChatBubble(msg: ChatMessage) {
+private fun ChatBubble(
+    msg: ChatMessage,
+    speakState: ai.shosta.app.voice.VoiceController.UiState? = null,
+    onSpeak: ((String) -> Unit)? = null,
+    onStopSpeaking: (() -> Unit)? = null,
+) {
     when (msg.role) {
         Role.USER -> Bubble(
             containerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -174,11 +187,30 @@ private fun ChatBubble(msg: ChatMessage) {
                 // lambda reads msg.text at click time) and never includes
                 // the render-time cursor.
                 if (msg.text.isNotEmpty()) {
-                    CopyIconButton(
-                        copyText = { msg.text },
-                        contentDescription = "Copy response",
-                        tint = contentColor,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CopyIconButton(
+                            copyText = { msg.text },
+                            contentDescription = "Copy response",
+                            tint = contentColor,
+                        )
+                        if (onSpeak != null) {
+                            val speaking = speakState?.status == ai.shosta.app.voice.VoiceController.Status.SPEAKING
+                            IconButton(
+                                onClick = {
+                                    if (speaking) onStopSpeaking?.invoke() else onSpeak(msg.text)
+                                },
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        if (speaking) R.drawable.ic_stop else R.drawable.ic_volume_up,
+                                    ),
+                                    contentDescription = if (speaking) "Stop reading aloud" else "Read aloud",
+                                    tint = contentColor,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -251,8 +283,29 @@ fun InputBar(
     onContinueTask: () -> Unit = {},
     personaLabel: String? = null,
     onOpenPersona: (() -> Unit)? = null,
+    voiceState: ai.shosta.app.voice.VoiceController.UiState? = null,
+    voiceInstallState: ai.shosta.app.voice.VoiceInstallState? = null,
+    onVoiceToggle: (() -> Unit)? = null,
+    onVoiceStop: (() -> Unit)? = null,
+    transcript: String? = null,
+    onTranscriptConsumed: (() -> Unit)? = null,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
+
+    // Append freshly transcribed speech into the input field.
+    LaunchedEffect(transcript) {
+        if (transcript != null) {
+            text = listOf(text, transcript).filter { it.isNotBlank() }.joinToString(" ")
+            onTranscriptConsumed?.invoke()
+        }
+    }
+
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    // Runtime microphone permission for the voice input.
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted -> if (granted) onVoiceToggle?.invoke() }
 
     Surface(
         tonalElevation = 3.dp,
@@ -302,13 +355,58 @@ fun InputBar(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.Bottom,
         ) {
+            if (onVoiceToggle != null) {
+                val listening = voiceState?.status == ai.shosta.app.voice.VoiceController.Status.LISTENING
+                val transcribing = voiceState?.status == ai.shosta.app.voice.VoiceController.Status.TRANSCRIBING
+                val installing = voiceInstallState is ai.shosta.app.voice.VoiceInstallState.Running
+                IconButton(
+                    onClick = {
+                        if (listening) {
+                            onVoiceStop?.invoke()
+                        } else if (!transcribing && !installing) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, android.Manifest.permission.RECORD_AUDIO,
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted) onVoiceToggle() else micPermissionLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    enabled = !transcribing && !installing,
+                ) {
+                    when {
+                        installing || transcribing -> CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        listening -> Icon(
+                            painter = painterResource(R.drawable.ic_mic),
+                            contentDescription = "Stop listening and transcribe",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(24.dp),
+                        )
+                        else -> Icon(
+                            painter = painterResource(R.drawable.ic_mic),
+                            contentDescription = "Speak to Shosta AI",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
+            }
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
                 modifier = Modifier.weight(1f),
                 enabled = !generating,
                 placeholder = {
-                    Text(if (generating) "Generating…" else "Message Shosta AI…")
+                    val listening = voiceState?.status == ai.shosta.app.voice.VoiceController.Status.LISTENING
+                    Text(
+                        when {
+                            generating -> "Generating…"
+                            listening -> "Listening… tap the mic to stop"
+                            else -> "Message Shosta AI…"
+                        },
+                    )
                 },
                 maxLines = 4,
                 shape = RoundedCornerShape(24.dp),

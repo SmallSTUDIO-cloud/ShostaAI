@@ -70,6 +70,16 @@ fun MainScreen(
     val canContinue by chatVm.canContinue.asComposeState()
     val responseStyle by chatVm.responseStyle.asComposeState()
     val taskMode by chatVm.taskMode.asComposeState()
+    val voiceState by chatVm.voiceState.asComposeState()
+    val voiceInstallState by chatVm.voiceInstallState.asComposeState()
+    val voiceTranscript by chatVm.voiceTranscript.asComposeState()
+
+    // Refresh the "packs installed" flag once a background install completes.
+    LaunchedEffect(voiceInstallState) {
+        if (voiceInstallState is ai.shosta.app.voice.VoiceInstallState.Completed) {
+            chatVm.refreshVoiceState()
+        }
+    }
 
     var setupDialogVisible by rememberSaveable { mutableStateOf(true) }
     var settingsVisible by rememberSaveable { mutableStateOf(false) }
@@ -151,7 +161,35 @@ fun MainScreen(
             },
             bottomBar = {
                 if (phase == ModelPhase.Ready) {
-                    InputBar(
+                    Column {
+                        if (voiceState.status == ai.shosta.app.voice.VoiceController.Status.ERROR &&
+                            voiceState.message != null
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        voiceState.message.orEmpty(),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = {
+                                        chatVm.clearVoiceError()
+                                        settingsVisible = true
+                                    }) { Text("Settings", color = MaterialTheme.colorScheme.onErrorContainer) }
+                                    TextButton(onClick = { chatVm.clearVoiceError() }) {
+                                        Text("Dismiss", color = MaterialTheme.colorScheme.onErrorContainer)
+                                    }
+                                }
+                            }
+                        }
+                        InputBar(
                         generating = generating,
                         onSend = { chatVm.send(it) },
                         onStop = { chatVm.stop() },
@@ -159,7 +197,14 @@ fun MainScreen(
                         onContinueTask = { chatVm.continueTask() },
                         personaLabel = ai.shosta.app.data.memory.Persona.label(responseStyle, taskMode),
                         onOpenPersona = { personaVisible = true },
+                        voiceState = voiceState,
+                        voiceInstallState = voiceInstallState,
+                        onVoiceToggle = { chatVm.voiceStartStop() },
+                        onVoiceStop = { chatVm.voiceStopAndTranscribe() },
+                        transcript = voiceTranscript,
+                        onTranscriptConsumed = { chatVm.consumeVoiceTranscript() },
                     )
+                    }
                 }
             },
         ) { padding ->
@@ -171,7 +216,14 @@ fun MainScreen(
                 StatusStrip(state)
                 HorizontalDivider()
                 when (phase) {
-                    ModelPhase.Ready -> ChatArea(messages, generating, Modifier.weight(1f))
+                    ModelPhase.Ready -> ChatArea(
+                        messages,
+                        generating,
+                        Modifier.weight(1f),
+                        speakState = voiceState,
+                        onSpeak = { chatVm.speakText(it) },
+                        onStopSpeaking = { chatVm.stopSpeaking() },
+                    )
                     else -> ModelGatePanel(
                         state,
                         onOneTapInstall = { modelVm.startOneTapInstall() },
@@ -246,6 +298,8 @@ fun MainScreen(
                 onDismiss = { settingsVisible = false },
                 onPickFolder = onPickFolder,
                 onPickModelFile = onPickModelFile,
+                voiceState = voiceState,
+                voiceInstallState = voiceInstallState,
             )
         }
 
