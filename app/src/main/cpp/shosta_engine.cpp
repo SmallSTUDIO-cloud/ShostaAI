@@ -182,10 +182,11 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
         // mmap'ed (or the data section is not alignment-friendly). Retry with
         // a plain read from the same descriptor - still zero app-private copies.
         SHOSTA_LOGW("mmap load failed; retrying with direct read from the same fd");
-        if (fflush(f) != 0 || fseek(f, 0, SEEK_SET) != 0) {
+        // NB: fflush() on a pure input stream is undefined behaviour in C;
+        // fseek(SEEK_SET) alone correctly rewinds a read stream.
+        if (fseek(f, 0, SEEK_SET) != 0) {
             std::string tail = take_log_tail();
-            fclose(f);
-            close(dup_fd);
+            fclose(f); // closes dup_fd as well - do NOT close it again
             return fail("failed to rewind model stream.\n" + tail);
         }
         mp.load_mode = LLAMA_LOAD_MODE_NONE;
@@ -194,8 +195,7 @@ bool Engine::load_model(int model_fd, const EngineParams &params,
 
     if (!model_) {
         std::string tail = take_log_tail();
-        fclose(f);
-        close(dup_fd);
+        fclose(f); // closes dup_fd as well - do NOT close it again
         return fail("model load failed (tried memory-mapped load, then direct read).\n"
                     + (tail.empty() ? std::string("no details from llama.cpp") : tail));
     }
@@ -777,7 +777,8 @@ void Engine::unload() {
     if (tmpls_)   { common_chat_templates_free(tmpls_); tmpls_ = nullptr; }
     if (ctx_)     { llama_free(ctx_); ctx_ = nullptr; }
     if (model_)   { llama_model_free(model_); model_ = nullptr; }
-    if (model_file_) { fclose(model_file_); model_file_ = nullptr; }
+    // model_file_ wraps model_fd_ (fdopen(dup())); fclose invalidates the fd.
+    if (model_file_) { fclose(model_file_); model_file_ = nullptr; model_fd_ = -1; }
     if (model_fd_ >= 0) { close(model_fd_); model_fd_ = -1; }
     mem_ = nullptr;
     vocab_ = nullptr;
