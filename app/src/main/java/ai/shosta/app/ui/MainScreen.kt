@@ -75,9 +75,8 @@ fun MainScreen(
                     title = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                painter = painterResource(R.drawable.ic_shosta_logo),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                painter = painterResource(R.drawable.ic_shosta_mark),
+                                contentDescription = "Shosta AI",
                                 modifier = Modifier.size(28.dp),
                             )
                             Spacer(Modifier.width(10.dp))
@@ -130,7 +129,13 @@ fun MainScreen(
                 HorizontalDivider()
                 when (phase) {
                     ModelPhase.Ready -> ChatArea(messages, generating, Modifier.weight(1f))
-                    else -> ModelGatePanel(state, onPickFolder, onPickModelFile, Modifier.weight(1f))
+                    else -> ModelGatePanel(
+                        state,
+                        onOneTapInstall = { modelVm.startOneTapInstall() },
+                        onPickFolder = onPickFolder,
+                        onPickModelFile = onPickModelFile,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }
@@ -148,7 +153,7 @@ fun MainScreen(
                 permissionLost = state.permissionLost,
                 onDownload = {
                     setupDialogVisible = false
-                    onPickFolder()
+                    modelVm.startOneTapInstall()
                 },
                 onNotNow = { setupDialogVisible = false },
                 onFindExisting = {
@@ -281,6 +286,7 @@ private fun StatusStrip(state: AppState) {
 @Composable
 private fun ModelGatePanel(
     state: AppState,
+    onOneTapInstall: () -> Unit,
     onPickFolder: () -> Unit,
     onPickModelFile: () -> Unit,
     modifier: Modifier = Modifier,
@@ -293,10 +299,9 @@ private fun ModelGatePanel(
         verticalArrangement = Arrangement.Center,
     ) {
         Icon(
-            painter = painterResource(R.drawable.ic_shosta_logo),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-            modifier = Modifier.size(76.dp),
+            painter = painterResource(R.drawable.ic_shosta_mark),
+            contentDescription = "Shosta AI logo",
+            modifier = Modifier.size(88.dp),
         )
         Spacer(Modifier.height(18.dp))
         Text(
@@ -324,8 +329,15 @@ private fun ModelGatePanel(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(26.dp))
-        Button(onClick = onPickFolder) {
-            Text(if (state.phase == ModelPhase.NotInstalled) "Set Up AI Brain" else "Choose Model Folder")
+        Button(onClick = onOneTapInstall) {
+            Text(if (state.phase == ModelPhase.NotInstalled) "Set Up AI Brain" else "Retry Setup")
+        }
+        Spacer(Modifier.height(2.dp))
+        TextButton(onClick = onPickFolder) {
+            Text(
+                "Advanced: choose a shared folder (survives uninstall)",
+                style = MaterialTheme.typography.labelSmall,
+            )
         }
         Spacer(Modifier.height(6.dp))
         TextButton(onClick = onPickModelFile) {

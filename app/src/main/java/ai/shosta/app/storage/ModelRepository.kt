@@ -77,6 +77,7 @@ class ModelRepository(private val context: Context) {
     }
 
     fun persistModelPermission(uri: Uri) {
+        if (uri.scheme == "file") return // plain file access - nothing to persist
         persistPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
@@ -84,14 +85,19 @@ class ModelRepository(private val context: Context) {
     fun markPermissionLost() { prefs.edit().putBoolean(KEY_PERMISSION_LOST, true).apply() }
     val permissionLostHint: Boolean get() = prefs.getBoolean(KEY_PERMISSION_LOST, false)
 
-    fun hasPersistedPermission(uri: Uri): Boolean =
+    fun hasPersistedPermission(uri: Uri): Boolean {
+        if (uri.scheme == "file") return true // app-managed storage - always readable by us
         // UriPermission's grant flags are not part of the public API; the mere
         // existence of a persisted permission for this URI means takePersistable-
         // UriPermission succeeded earlier, which is what we need to know.
-        resolver.persistedUriPermissions.any { it.uri.toString() == uri.toString() }
+        return resolver.persistedUriPermissions.any { it.uri.toString() == uri.toString() }
+    }
 
     /** Cheap accessibility probe: persisted permission + the file can be opened. */
     fun modelUriStillAccessible(uri: Uri): Boolean {
+        if (uri.scheme == "file") {
+            return try { java.io.File(uri.path!!).let { it.isFile && it.canRead() } } catch (e: Exception) { false }
+        }
         if (!hasPersistedPermission(uri)) return false
         return try {
             resolver.openFileDescriptor(uri, "r")?.use { true } ?: false
@@ -102,8 +108,15 @@ class ModelRepository(private val context: Context) {
     }
 
     fun openModelReadPfd(uri: Uri): ParcelFileDescriptor =
-        resolver.openFileDescriptor(uri, "r")
-            ?: throw IllegalStateException("cannot open the registered model for reading")
+        if (uri.scheme == "file") {
+            ParcelFileDescriptor.open(
+                java.io.File(uri.path!!),
+                ParcelFileDescriptor.MODE_READ_ONLY,
+            )
+        } else {
+            resolver.openFileDescriptor(uri, "r")
+                ?: throw IllegalStateException("cannot open the registered model for reading")
+        }
 
     // ------------------------------------------------------------------
     // Documents inside the chosen tree
@@ -159,9 +172,15 @@ class ModelRepository(private val context: Context) {
     // Metadata / integrity
     // ------------------------------------------------------------------
 
-    fun querySize(uri: Uri): Long = queryColumn(uri, OpenableColumns.SIZE)?.toLongOrNull() ?: -1L
+    fun querySize(uri: Uri): Long {
+        if (uri.scheme == "file") return try { java.io.File(uri.path!!).length() } catch (e: Exception) { -1L }
+        return queryColumn(uri, OpenableColumns.SIZE)?.toLongOrNull() ?: -1L
+    }
 
-    fun queryDisplayName(uri: Uri): String? = queryColumn(uri, OpenableColumns.DISPLAY_NAME)
+    fun queryDisplayName(uri: Uri): String? {
+        if (uri.scheme == "file") return java.io.File(uri.path!!).name
+        return queryColumn(uri, OpenableColumns.DISPLAY_NAME)
+    }
 
     private fun queryColumn(uri: Uri, column: String): String? = try {
         resolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
@@ -183,6 +202,19 @@ class ModelRepository(private val context: Context) {
     fun sha256(uri: Uri): String {
         val md = java.security.MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(1 shl 16)
+        if (uri.scheme == "file") {
+            java.io.FileInputStream(java.io.File(uri.path!!)).use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            val digest = md.digest()
+            val sb = StringBuilder(64)
+            for (b in digest) sb.append("%02x".format(b))
+            return sb.toString()
+        }
         resolver.openFileDescriptor(uri, "r")?.use { pfd ->
             FileInputStream(pfd.fileDescriptor).use { input ->
                 while (true) {

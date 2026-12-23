@@ -6,6 +6,8 @@ import ai.shosta.app.download.formatEta
 import ai.shosta.app.download.formatSpeed
 import ai.shosta.app.download.humanBytes
 import ai.shosta.app.viewmodel.AppState
+import ai.shosta.app.ui.components.OrbNetwork
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -74,6 +76,33 @@ fun DownloadSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Spacer(Modifier.height(18.dp))
+
+            // Signature: 100 orbs build one connection per 1% downloaded.
+            val orbProgress = when (val d = state.download) {
+                is DownloadState.Running ->
+                    if (d.totalBytes > 0) (d.doneBytes.toFloat() / d.totalBytes).coerceIn(0f, 1f) else 0f
+                is DownloadState.Paused ->
+                    (d.doneBytes.toFloat() / ModelConfig.SIZE_BYTES).coerceIn(0f, 1f)
+                DownloadState.Completed -> 1f
+                else -> 0f
+            }
+            // Honor the platform's reduced-motion setting (animator duration scale 0).
+            val context = androidx.compose.ui.platform.LocalContext.current
+            val reducedMotion = androidx.compose.runtime.remember(context) {
+                android.provider.Settings.Global.getFloat(
+                    context.contentResolver,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f,
+                ) == 0f
+            }
+            OrbNetwork(
+                progress = orbProgress,
+                animate = !reducedMotion,
+                modifier = androidx.compose.ui.Modifier
+                    .fillMaxWidth()
+                    .height(190.dp),
+            )
+            Spacer(Modifier.height(14.dp))
 
             when (val d = state.download) {
                 is DownloadState.Running -> {
@@ -179,8 +208,10 @@ fun DownloadSheet(
             HorizontalDivider()
             Spacer(Modifier.height(10.dp))
             Text(
-                "One-time download. After verification the model lives in your shared " +
-                    "storage folder and survives app uninstall - no re-download needed.",
+                "One-time download. The model is stored in app storage " +
+                    "(Android/data/ai.shosta.app/files/Download/ShostaAI) and is removed " +
+                    "when the app is uninstalled. You can save it to a shared folder " +
+                    "instead - tap the folder icon in Settings.",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                 textAlign = TextAlign.Start,

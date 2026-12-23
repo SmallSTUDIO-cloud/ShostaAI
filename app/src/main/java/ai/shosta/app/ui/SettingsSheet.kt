@@ -224,11 +224,8 @@ fun SettingsSheet(
             InfoRow("Model", ModelConfig.DISPLAY_NAME)
             InfoRow("File", ModelConfig.SAVE_FILE_NAME)
             InfoRow("Download size", "~${String.format("%.2f", ModelConfig.APPROX_SIZE_GB)} GB")
-            val tree = remember(diagNonce) { vm.savedTreeUriString() }
-            InfoRow(
-                "Stored in",
-                if (tree != null) "your chosen folder\n(survives uninstall)" else "not selected yet",
-            )
+            val location = remember(diagNonce) { vm.storageLocationText() }
+            InfoRow("Stored in", location)
             val free = remember(diagNonce) { vm.availableStorageBytes() }
             if (free >= 0) InfoRow("Free storage", humanBytes(free))
             Spacer(Modifier.height(6.dp))

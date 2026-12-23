@@ -7,6 +7,8 @@ import android.os.ParcelFileDescriptor
 import ai.shosta.app.ModelConfig
 import ai.shosta.app.chat.ChatViewModel
 import ai.shosta.app.download.DownloadState
+import ai.shosta.app.download.AppManagedDownloader
+import ai.shosta.app.download.AppManagedStore
 import ai.shosta.app.download.ModelDownloader
 import ai.shosta.app.download.humanBytes
 import ai.shosta.app.engine.EngineParams
@@ -72,7 +74,9 @@ data class AppState(
 class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val repo = ModelRepository(app)
+    private val appStore = AppManagedStore(app)
     private val downloader = ModelDownloader(repo, viewModelScope)
+    private val appDownloader = AppManagedDownloader(appStore, viewModelScope)
     private val settingsPrefs = app.getSharedPreferences("shosta_settings", Context.MODE_PRIVATE)
 
     private val KEY_N_CTX = "n_ctx"
@@ -103,7 +107,19 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
             downloader.state.collect { ds ->
                 _state.update { it.copy(download = ds) }
                 when (ds) {
-                    is DownloadState.Completed -> verifyAndRegister()
+                    is DownloadState.Completed -> verifyAndRegister(appManaged = false)
+                    is DownloadState.Error -> if (!ds.retrying) {
+                        _state.update { it.copy(phase = ModelPhase.Error(ds.message)) }
+                    }
+                    else -> Unit
+                }
+            }
+        }
+        viewModelScope.launch {
+            appDownloader.state.collect { ds ->
+                _state.update { it.copy(download = ds) }
+                when (ds) {
+                    is DownloadState.Completed -> verifyAndRegister(appManaged = true)
                     is DownloadState.Error -> if (!ds.retrying) {
                         _state.update { it.copy(phase = ModelPhase.Error(ds.message)) }
                     }
@@ -121,6 +137,17 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshOnStartup() = withContext(Dispatchers.IO) {
         try {
             val app = getApplication<Application>()
+            // 1) App-managed file present and unverified-complete? Verify it now
+            //    (survives process death between download and verification).
+            val appFinal = appStore.finalFile()
+            if (appFinal.exists() && appFinal.length() == ModelConfig.SIZE_BYTES) {
+                val reg = repo.registeredModel()
+                if (reg == null || reg.uri.scheme != "file") {
+                    _state.update { it.copy(phase = ModelPhase.Verifying) }
+                    verifyAndRegisterAppManaged()
+                    return@withContext
+                }
+            }
             val reg = repo.registeredModel()
             when {
                 reg == null -> _state.update {
@@ -169,9 +196,27 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         downloader.start(uri)
     }
 
-    fun pauseDownload() = downloader.pause()
+    /**
+     * Default, one-tap install (Shosta AI 2.0): downloads straight into the
+     * app-managed shared-storage folder (`Android/data/.../files/Download/ShostaAI`).
+     * No folder picker is shown - the user taps once and waits.
+     */
+    fun startOneTapInstall() {
+        _state.update { it.copy(phase = ModelPhase.Downloading, permissionLost = false) }
+        appDownloader.start()
+    }
+
+    fun pauseDownload() {
+        if (appDownloader.isActive()) appDownloader.pause() else downloader.pause()
+    }
 
     fun resumeDownload() {
+        // App-managed resume needs no tree picker at all.
+        if (appStore.hasModelFile()) {
+            _state.update { it.copy(phase = ModelPhase.Downloading) }
+            appDownloader.start()
+            return
+        }
         repo.savedTreeUri()?.let { uri ->
             _state.update { it.copy(phase = ModelPhase.Downloading) }
             downloader.start(uri)
@@ -179,11 +224,19 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun cancelDownload() {
-        repo.savedTreeUri()?.let { downloader.cancel(it) }
+        if (appStore.hasModelFile() || appDownloader.isActive()) {
+            appDownloader.cancel()
+        } else {
+            repo.savedTreeUri()?.let { downloader.cancel(it) }
+        }
         _state.update { it.copy(phase = ModelPhase.NotInstalled) }
     }
 
     fun retryDownload() {
+        if (appStore.hasModelFile() || appDownloader.isActive()) {
+            startOneTapInstall()
+            return
+        }
         repo.savedTreeUri()?.let { startDownload(it) }
     }
 
@@ -191,9 +244,13 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     // Verification + registration (only a hash-verified file becomes "installed")
     // ------------------------------------------------------------------
 
-    private suspend fun verifyAndRegister() = withContext(Dispatchers.IO) {
+    private suspend fun verifyAndRegister(appManaged: Boolean = false) = withContext(Dispatchers.IO) {
         _state.update { it.copy(phase = ModelPhase.Verifying, loadProgress = 0f) }
         try {
+            if (appManaged) {
+                verifyAndRegisterAppManaged()
+                return@withContext
+            }
             val treeUri = repo.savedTreeUri()
                 ?: throw IllegalStateException("download folder is unknown - pick it again")
             val savePart = repo.findChild(treeUri, ModelConfig.SAVE_PART_FILE_NAME)
@@ -252,6 +309,55 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                 it.copy(phase = ModelPhase.Error(t.message ?: t.javaClass.simpleName))
             }
         }
+    }
+
+    /**
+     * Verify + register a file downloaded into app-managed storage.
+     * SHA-256 gates exactly as before; only a verified file is promoted to
+     * the final name and registered. On failure the .part file is kept for
+     * resume; the model is NOT registered.
+     */
+    private suspend fun verifyAndRegisterAppManaged() {
+        val part = appStore.partFile()
+        val final = appStore.finalFile()
+        val src = when {
+            part.exists() -> part
+            final.exists() -> final
+            appStore.legacyPartFile().exists() -> appStore.legacyPartFile()
+            appStore.legacyFinalFile().exists() -> appStore.legacyFinalFile()
+            else -> throw IllegalStateException("the downloaded file could not be found in app storage")
+        }
+
+        val size = src.length()
+        if (size != ModelConfig.SIZE_BYTES) {
+            throw IllegalStateException(
+                "file size mismatch: got $size bytes, expected ${ModelConfig.SIZE_BYTES}. " +
+                    "Press Retry to continue the download."
+            )
+        }
+
+        val hash = repo.sha256(android.net.Uri.fromFile(src))
+        if (!hash.equals(ModelConfig.SHA256, ignoreCase = true)) {
+            throw IllegalStateException(
+                "SHA-256 verification FAILED - the file was rejected.\n" +
+                    "expected: ${ModelConfig.SHA256}\n" +
+                    "actual:   $hash\n" +
+                    "Press Retry to download it again."
+            )
+        }
+
+        // Verified. Promote .part -> final atomically-ish (same volume rename).
+        if (src == part || src == appStore.legacyPartFile()) {
+            if (!appStore.promotePartToFinal()) {
+                throw IllegalStateException("could not finalize the model file name")
+            }
+        }
+
+        val uri = android.net.Uri.fromFile(appStore.finalFile())
+        repo.registerModel(uri, verified = true)
+        val reg = repo.registeredModel()
+            ?: throw IllegalStateException("registration failed")
+        loadModel(reg)
     }
 
     /** Called after the user picked an existing model file ("Find Existing AI Brain"). */
@@ -423,7 +529,9 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val s = _state.value
             val dl = s.download
-            if (dl is DownloadState.Error && !dl.retrying && repo.savedTreeUri() != null) {
+            if (dl is DownloadState.Error && !dl.retrying &&
+                (repo.savedTreeUri() != null || appStore.hasModelFile())
+            ) {
                 retryDownload()
                 return@launch
             }
@@ -507,6 +615,17 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Tree URI string for display ("stored in your chosen folder"). */
     fun savedTreeUriString(): String? = repo.savedTreeUri()?.toString()
+
+    /** Human-readable description of where the model lives right now. */
+    fun storageLocationText(): String {
+        val reg = repo.registeredModel()
+        return if (reg?.uri?.scheme == "file") {
+            "App storage (Android/data/ai.shosta.app/files/Download/ShostaAI). " +
+                "Visible on-device and removable via Files or app uninstall."
+        } else {
+            repo.savedTreeUri()?.toString() ?: "Not installed"
+        }
+    }
 
     /** One-line detected-hardware summary for the settings screen. */
     fun deviceCapabilityText(): String =
