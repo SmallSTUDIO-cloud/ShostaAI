@@ -53,8 +53,8 @@ object Persona {
     const val KEY_MODE = "task_mode"
 
     fun styleFromPref(value: String?): ResponseStyle =
-        entries.firstOrNull { it.name == value } ?: ResponseStyle.GENERAL
+        ResponseStyle.entries.firstOrNull { it.name == value } ?: ResponseStyle.GENERAL
 
     fun modeFromPref(value: String?): TaskMode =
-        entries.firstOrNull { it.name == value } ?: TaskMode.GENERAL_CHAT
+        TaskMode.entries.firstOrNull { it.name == value } ?: TaskMode.GENERAL_CHAT
 }
