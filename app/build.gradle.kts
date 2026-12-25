@@ -130,6 +130,9 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
+    // Startup-crash regression test for the lazy VoiceController (needs a real
+    // Application instance on the JVM).
+    testImplementation(libs.robolectric)
 
     // Voice (Chunk 6): tar.bz2 extraction of the offline voice packs.
     implementation("org.apache.commons:commons-compress:1.27.1")

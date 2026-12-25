@@ -253,7 +253,11 @@ class VoicePackManager(private val app: Application) {
                 if (code != HttpURLConnection.HTTP_PARTIAL && code != HttpURLConnection.HTTP_OK) {
                     throw IOException("server returned HTTP $code for ${spec.archiveName}")
                 }
-                val total = conn.contentLengthLong.coerceAtLeast(0L) + offset
+                // Report progress against the pinned exact asset size rather
+                // than Content-Length: we know it exactly, and some servers
+                // omit Content-Length (or misreport it on range responses),
+                // which would leave the bar stuck at ~0%.
+                val total = spec.archiveBytes
 
                 RandomAccessFile(part, "rw").use { raf ->
                     raf.seek(offset)

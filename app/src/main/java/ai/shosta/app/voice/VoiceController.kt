@@ -61,7 +61,11 @@ class VoiceController(
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val packs = VoicePackManager(app)
 
-    private val _state = MutableStateFlow(snapshot())
+    // The first snapshot is computed by initialSnapshot(), which never reads
+    // instance state. snapshot() has a defaulted status argument that reads
+    // _state, so seeding _state with snapshot() below NPE'd during
+    // construction (crash on first composition of MainScreen).
+    private val _state = MutableStateFlow(initialSnapshot())
     val state: StateFlow<UiState> = _state.asStateFlow()
 
     private val _transcript = MutableStateFlow<String?>(null)
@@ -528,6 +532,20 @@ class VoiceController(
     fun release() = stopAll().also { releaseEngines() }
 
     // ------------------------------------------------------------------
+
+    /**
+     * Seed for [_state] used exactly once, before [_state] is assigned.
+     * Depends only on prefs/files (already initialized above) and never on
+     * instance state, so it is safe to call at construction time.
+     */
+    private fun initialSnapshot(): UiState =
+        UiState(
+            status = Status.IDLE,
+            language = currentLanguage(),
+            speakReplies = speakRepliesEnabled(),
+            packsInstalled = packsReady(),
+            message = null,
+        )
 
     private fun snapshot(status: Status = _state.value.status): UiState =
         UiState(
