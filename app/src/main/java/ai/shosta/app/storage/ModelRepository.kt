@@ -96,7 +96,7 @@ class ModelRepository(private val context: Context) {
     /** Cheap accessibility probe: persisted permission + the file can be opened. */
     fun modelUriStillAccessible(uri: Uri): Boolean {
         if (uri.scheme == "file") {
-            return try { java.io.File(uri.path!!).let { it.isFile && it.canRead() } } catch (e: Exception) { false }
+            return try { java.io.File(uri.path.orEmpty()).let { it.isFile && it.canRead() } } catch (e: Exception) { false }
         }
         if (!hasPersistedPermission(uri)) return false
         return try {
@@ -110,7 +110,7 @@ class ModelRepository(private val context: Context) {
     fun openModelReadPfd(uri: Uri): ParcelFileDescriptor =
         if (uri.scheme == "file") {
             ParcelFileDescriptor.open(
-                java.io.File(uri.path!!),
+                java.io.File(uri.path.orEmpty()),
                 ParcelFileDescriptor.MODE_READ_ONLY,
             )
         } else {
@@ -173,12 +173,12 @@ class ModelRepository(private val context: Context) {
     // ------------------------------------------------------------------
 
     fun querySize(uri: Uri): Long {
-        if (uri.scheme == "file") return try { java.io.File(uri.path!!).length() } catch (e: Exception) { -1L }
+        if (uri.scheme == "file") return try { java.io.File(uri.path.orEmpty()).length() } catch (e: Exception) { -1L }
         return queryColumn(uri, OpenableColumns.SIZE)?.toLongOrNull() ?: -1L
     }
 
     fun queryDisplayName(uri: Uri): String? {
-        if (uri.scheme == "file") return java.io.File(uri.path!!).name
+        if (uri.scheme == "file") return java.io.File(uri.path.orEmpty()).name
         return queryColumn(uri, OpenableColumns.DISPLAY_NAME)
     }
 
@@ -203,7 +203,7 @@ class ModelRepository(private val context: Context) {
         val md = java.security.MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(1 shl 16)
         if (uri.scheme == "file") {
-            java.io.FileInputStream(java.io.File(uri.path!!)).use { input ->
+            java.io.FileInputStream(java.io.File(uri.path.orEmpty())).use { input ->
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break

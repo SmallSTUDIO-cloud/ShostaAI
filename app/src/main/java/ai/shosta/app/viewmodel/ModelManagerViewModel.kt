@@ -547,10 +547,9 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissError() {
         viewModelScope.launch {
-            val reg = repo.registeredModel()
             _state.update {
                 it.copy(
-                    phase = if (reg == null || !reg.verified) ModelPhase.NotInstalled else ModelPhase.NotInstalled,
+                    phase = ModelPhase.NotInstalled,
                     download = if (it.download !is DownloadState.Running) DownloadState.Idle else it.download,
                 )
             }

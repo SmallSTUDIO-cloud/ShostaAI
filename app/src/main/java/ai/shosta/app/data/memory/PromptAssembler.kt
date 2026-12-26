@@ -117,7 +117,10 @@ class PromptAssembler(
         require(history.isNotEmpty()) { "empty history" }
         require(history.last().first == "user") { "history must end with the latest user message" }
         val reserve = (reserveOutputTokens(nCtx) * reserveMultiplier).toInt()
-            .coerceAtMost(nCtx - 64)
+            // nCtx can legitimately be small in tests/edge configs: never let
+            // the reserve go negative (a negative reserve would WIDEN the
+            // transcript budget past n_ctx).
+            .coerceIn(0, (nCtx - 64).coerceAtLeast(0))
         val memBudget = memoryBudget(nCtx)
 
         // 1) Compact the memory into its own budget first (deterministic).

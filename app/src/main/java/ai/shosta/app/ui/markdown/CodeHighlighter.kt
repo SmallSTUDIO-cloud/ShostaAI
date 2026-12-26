@@ -73,6 +73,23 @@ object CodeHighlighter {
     )
     private val JSON_KEYWORDS = setOf("true", "false", "null")
 
+    // Keyword regexes are built once per language group (they were rebuilt on
+    // every highlight() call during streaming re-renders). Declared AFTER the
+    // keyword sets - initialization order is declaration order.
+    private val C_LIKE_KEYWORD_REGEX = Regex(
+        "\\b(" + C_LIKE_KEYWORDS.joinToString("|") { Regex.escape(it) } + ")\\b",
+    )
+    private val HASH_LINE_KEYWORD_REGEX = Regex(
+        "\\b(" + HASH_LINE_KEYWORDS.joinToString("|") { Regex.escape(it) } + ")\\b",
+    )
+    private val SQL_KEYWORD_REGEX = Regex(
+        "\\b(" + SQL_KEYWORDS.joinToString("|") { Regex.escape(it) } + ")\\b",
+        RegexOption.IGNORE_CASE,
+    )
+    private val JSON_KEYWORD_REGEX = Regex(
+        "\\b(" + JSON_KEYWORDS.joinToString("|") { Regex.escape(it) } + ")\\b",
+    )
+
     /**
      * Tokenize [code] according to [language] (case-insensitive; leading
      * whitespace/common fence annotations are tolerated).
@@ -87,13 +104,12 @@ object CodeHighlighter {
             else -> null
         }
         val keywords = when {
-            lang in C_LIKE -> C_LIKE_KEYWORDS
-            lang in HASH_LINE -> HASH_LINE_KEYWORDS
-            lang in SQL_LIKE -> SQL_KEYWORDS
-            lang in JSON_LIKE -> JSON_KEYWORDS
+            lang in C_LIKE -> C_LIKE_KEYWORD_REGEX
+            lang in HASH_LINE -> HASH_LINE_KEYWORD_REGEX
+            lang in SQL_LIKE -> SQL_KEYWORD_REGEX
+            lang in JSON_LIKE -> JSON_KEYWORD_REGEX
             else -> null
         }
-        val caseInsensitive = lang in SQL_LIKE
 
         val tokens = ArrayList<Token>()
 
@@ -122,11 +138,7 @@ object CodeHighlighter {
 
         // Pass 4: keywords (outside everything already claimed, word-bounded).
         if (keywords != null) {
-            val keywordRegex = Regex(
-                "\\b(" + keywords.joinToString("|") { Regex.escape(it) } + ")\\b",
-                if (caseInsensitive) setOf(RegexOption.IGNORE_CASE) else emptySet(),
-            )
-            for (m in keywordRegex.findAll(code)) {
+            for (m in keywords.findAll(code)) {
                 if (!overlapsRange(m.range.first, m.range.last)) tokens += Token(m.range.first, m.range.last + 1, Kind.KEYWORD)
             }
         }

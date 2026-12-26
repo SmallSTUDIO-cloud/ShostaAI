@@ -63,7 +63,7 @@ fun ModelSetupDialog(
                 if (availableStorageBytes > 0) {
                     InfoLine("Available storage", humanBytes(availableStorageBytes))
                 }
-                InfoLine("Saved to", "shared storage you pick\n(e.g. ${ModelConfig.FOLDER_HINT})")
+                InfoLine("Saved to", "app-managed storage on this device\n(Data & cache, removed on uninstall)")
                 Spacer(Modifier.height(8.dp))
                 if (isWifi) {
                     Text(
@@ -90,8 +90,9 @@ fun ModelSetupDialog(
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "The model survives app uninstall: it stays in shared storage, " +
-                        "and a fresh install can find and reuse it.",
+                    "The brain is kept in app-managed storage, so it is removed on uninstall. " +
+                        "To keep it across reinstalls, pick an existing file in shared storage with " +
+                        "\"Find Existing AI Brain\" instead of downloading.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -168,7 +169,7 @@ fun LoadingOverlay(state: AppState) {
                     "Checking SHA-256 of ${ModelConfig.DISPLAY_NAME}\n(this takes up to a minute on budget phones)"
                 } else {
                     "${ModelConfig.DISPLAY_NAME}\n" +
-                        (if (state.loadProgress > 0f) "${(state.loadProgress * 100).toInt()}%" else "memory-mapping from shared storage…")
+                        (if (state.loadProgress > 0f) "${(state.loadProgress * 100).toInt()}%" else "memory-mapping the brain…")
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -90,9 +90,9 @@ fun MainScreen(
     val scope = rememberCoroutineScope()
     var sessions by remember { mutableStateOf<List<TranscriptDb.SealedSession>>(emptyList()) }
     LaunchedEffect(drawerState.isOpen) {
+        // historySessions() suspends onto the IO dispatcher (SQLite).
         if (drawerState.isOpen) sessions = chatVm.historySessions()
     }
-
     val phase = state.phase
 
     ModalNavigationDrawer(
@@ -240,8 +240,11 @@ fun MainScreen(
             state.download is DownloadState.Idle &&
             state.registered == null
         ) {
-            val availableStorage = remember { modelVm.availableStorageBytes() }
-            val isWifi = remember { modelVm.isWifiConnected() }
+            // Refresh the free-space readout on every composition of this
+            // overlay - remember {} froze it at first composition, so the
+            // "need X GB free" hint went stale after a partial download.
+            val availableStorage = modelVm.availableStorageBytes()
+            val isWifi = modelVm.isWifiConnected()
             ModelSetupDialog(
                 availableStorageBytes = availableStorage,
                 isWifi = isWifi,

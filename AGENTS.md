@@ -8,7 +8,7 @@ Shosta AI is an offline-first Android on-device LLM assistant. The user sees one
 
 Verified identity sources:
 - `app/src/main/java/ai/shosta/app/ModelConfig.kt` — model repo/file/SHA-256, checked by CI
-- `app/build.gradle.kts` — version `0.2.1` (vc 11); `isMinifyEnabled=false` / `isShrinkResources=false` (deliberate; see Hard rules)
+- `app/build.gradle.kts` — version `0.2.2` (vc 12); `isMinifyEnabled=false` / `isShrinkResources=false` (deliberate; see Hard rules)
 - `.github/workflows/android.yml` — the merge gate (see `.agents/arena/testing-verification.md`)
 
 ## How to work here

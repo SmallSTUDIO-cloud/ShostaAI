@@ -126,8 +126,17 @@ class CodeBlockTracker {
         }
 
         fun isClosingFence(line: String, openLen: Int): Boolean {
-            // up to 3 leading spaces, then >= openLen backticks, optional trailing spaces only
-            return Regex("^ {0,3}`{" + openLen + ",} *$").matches(line)
+            // up to 3 leading spaces, then >= openLen backticks, then spaces only.
+            // Manual scan (was a per-call Regex compile in the streaming hot path).
+            var i = 0
+            var leading = 0
+            while (i < line.length && line[i] == ' ' && leading < 4) { i++; leading++ }
+            if (leading > 3) return false
+            var ticks = 0
+            while (i < line.length && line[i] == '`') { i++; ticks++ }
+            if (ticks < openLen) return false
+            while (i < line.length) { if (line[i] != ' ') return false; i++ }
+            return true
         }
     }
 }

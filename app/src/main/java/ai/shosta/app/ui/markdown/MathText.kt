@@ -115,6 +115,25 @@ object MathText {
 
     private val INLINE_MATH_PAREN = Regex("""\\\(([^)]{1,1000})\\\)""")
 
+    // Hoisted from hot paths (they were re-compiled per call during streaming).
+    private val INLINE_SINGLE_IDENT = Regex("""^[A-Za-z][A-Za-z0-9_]*$""")
+    private val INLINE_NUMBER = Regex("""^-?\d+(\.\d+)?([eE][+-]?\d+)?$""")
+    private val INLINE_ALNUM_MIX = Regex("""^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_^]+$""")
+    private val OPERATOR_CHARS = Regex("""[()+*/-]""")
+    private val ALNUM_CHAR = Regex("""[A-Za-z0-9]""")
+    private val TEXT_CMD = Regex("""\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}""")
+    private val SQRT_BRACE = Regex("""\\sqrt\{([^{}]*)\}""")
+    private val SQRT_BARE = Regex("""\\sqrt\s+([A-Za-z0-9])""")
+    private val SUP_BRACE = Regex("""(?<!\\)\^\{([^{}]*)\}""")
+    private val SUP_BARE = Regex("""(?<!\\)\^([A-Za-z0-9+\-=()])""")
+    private val SUB_BRACE = Regex("""(?<!\\)_\{([^{}]*)\}""")
+    private val SUB_BARE = Regex("""(?<!\\)_([A-Za-z0-9+\-=()ij])""")
+    private val SUB_BRACE_GUARD = Regex("""(?<![A-Za-zÀ-ɏ])_\{([^{}]*)\}""")
+    private val SUB_BARE_GUARD = Regex("""(?<![A-Za-zÀ-ɏ])_([A-Za-z0-9+\-=()])""")
+    private val SUB_DIGIT_AFTER_LETTER = Regex("""(?<=[A-Za-zÀ-ɏ])_([0-9])""")
+    private val SYMBOL_CMD = Regex("""\\([A-Za-z]+)""")
+    private val FRAC_HAS_OP = Regex(""".*[+\-=*/<>^_].*""")
+
     /**
      * Is the body of a paired $...$ run math (not currency)?
      * Rules (first match wins):
@@ -131,16 +150,16 @@ object MathText {
         if (MATH_INDICATORS.containsMatchIn(body)) return true
         val b = body.trim()
         if (b.isEmpty() || b.length > 120) return false
-        if (Regex("""^[A-Za-z][A-Za-z0-9_]*$""").matches(b)) return true
-        if (Regex("""^-?\d+(\.\d+)?([eE][+-]?\d+)?$""").matches(b)) return true
+        if (INLINE_SINGLE_IDENT.matches(b)) return true
+        if (INLINE_NUMBER.matches(b)) return true
         if (b.none { it == ' ' || it == '\n' || it == '\t' } &&
-            Regex("""^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9_^]+$""").matches(b)
+            INLINE_ALNUM_MIX.matches(b)
         ) {
             return true // compact alphanumeric math like $2x$, $x2$
         }
         if (b.none { it == ' ' || it == '\n' || it == '\t' } &&
-            Regex("""[A-Za-z0-9]""").containsMatchIn(b) &&
-            Regex("""[()+*/-]""").containsMatchIn(b)
+            ALNUM_CHAR.containsMatchIn(b) &&
+            OPERATOR_CHARS.containsMatchIn(b)
         ) {
             return true
         }
@@ -281,8 +300,7 @@ object MathText {
         s = MATRIX.replace(s) { m -> renderMatrix(m.groupValues[1], m.groupValues[2]) }
 
         // 3) \text{...} / \mathrm{...} / \mathbf{...} -> inner text
-        s = Regex("""\\(?:text|mathrm|mathbf|mathit|operatorname)\{([^{}]*)\}""")
-            .replace(s) { it.groupValues[1] }
+        s = TEXT_CMD.replace(s) { it.groupValues[1] }
 
         // 4) Fractions (non-nested): \frac{a}{b} -> a⁄b, operands with a
         //    binary operator get parenthesised for unambiguous reading.
@@ -293,25 +311,25 @@ object MathText {
         }
 
         // 5) Square root
-        s = Regex("""\\sqrt\{([^{}]*)\}""").replace(s) { "√(" + it.groupValues[1] + ")" }
-        s = Regex("""\\sqrt\s+([A-Za-z0-9])""").replace(s) { "√" + it.groupValues[1] }
+        s = SQRT_BRACE.replace(s) { "√(" + it.groupValues[1] + ")" }
+        s = SQRT_BARE.replace(s) { "√" + it.groupValues[1] }
 
         // 6) Super / subscripts (runs in braces or a single bare char).
-        s = Regex("""(?<!\\)\^\{([^{}]*)\}""").replace(s) { m -> superRun(m.groupValues[1]) ?: m.value }
-        s = Regex("""(?<!\\)\^([A-Za-z0-9+\-=()])""").replace(s) { m -> superRun(m.groupValues[1]) ?: m.value }
+        s = SUP_BRACE.replace(s) { m -> superRun(m.groupValues[1]) ?: m.value }
+        s = SUP_BARE.replace(s) { m -> superRun(m.groupValues[1]) ?: m.value }
         if (strict) {
-            s = Regex("""(?<!\\)_\{([^{}]*)\}""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
-            s = Regex("""(?<!\\)_([A-Za-z0-9+\-=()ij])""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = SUB_BRACE.replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = SUB_BARE.replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
         } else {
             // Subscript guard (prose): an underscore between two letters
             // stays literal so snake_case identifiers are never mangled.
-            s = Regex("""(?<![A-Za-zÀ-ɏ])_\{([^{}]*)\}""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
-            s = Regex("""(?<![A-Za-zÀ-ɏ])_([A-Za-z0-9+\-=()])""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
-            s = Regex("""(?<=[A-Za-zÀ-ɏ])_([0-9])""").replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = SUB_BRACE_GUARD.replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = SUB_BARE_GUARD.replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
+            s = SUB_DIGIT_AFTER_LETTER.replace(s) { m -> subRun(m.groupValues[1]) ?: m.value }
         }
 
         // 7) Symbols (Greek + relations + operators).
-        s = Regex("""\\([A-Za-z]+)""").replace(s) { m -> SYMBOLS[m.groupValues[1]] ?: m.value }
+        s = SYMBOL_CMD.replace(s) { m -> SYMBOLS[m.groupValues[1]] ?: m.value }
 
         // 8) Spacing escapes and two-char escapes (matrices consumed already).
         s = s.replace("\\left", "").replace("\\right", "")
@@ -340,7 +358,7 @@ object MathText {
     private val FRACTION = Regex("""\\d?frac\{([^{}]*)\}\{([^{}]*)\}""")
 
     private fun fracOperand(x: String): String =
-        if (Regex(""".*[+\-=*/<>^_].*""").matches(x)) "($x)" else x
+        if (FRAC_HAS_OP.matches(x)) "($x)" else x
 
     private fun superRun(run: String): String? {
         val out = StringBuilder()

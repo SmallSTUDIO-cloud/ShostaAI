@@ -243,7 +243,7 @@ class VoicePackManager(private val app: Application) {
             }
             var conn: HttpURLConnection? = openConnection(spec.url, offset)
             try {
-                var code = conn!!.responseCode
+                var code = conn?.responseCode ?: throw IOException("could not open the voice download connection")
                 if (code == HttpURLConnection.HTTP_OK && offset > 0) {
                     conn.disconnect(); conn = null
                     part.delete(); offset = 0L

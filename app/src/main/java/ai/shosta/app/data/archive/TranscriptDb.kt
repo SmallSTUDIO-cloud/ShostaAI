@@ -31,8 +31,8 @@ class TranscriptDb private constructor(context: Context) :
         db.execSQL(SCHEMA_SEGMENTS)
         db.execSQL(SCHEMA_CHECKPOINTS)
         db.execSQL(SCHEMA_TASK_STATE)
-        db.execSQL(INDEX_MESSAGES_LIVE)
-        db.execSQL(INDEX_SEGMENTS_ARTIFACT)
+        // Indexes are created in openAndReady() (single source of truth,
+        // defensive for pre-existing installs).
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -56,6 +56,11 @@ class TranscriptDb private constructor(context: Context) :
         db.execSQL(SCHEMA_SEGMENTS.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
         db.execSQL(SCHEMA_CHECKPOINTS.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
         db.execSQL(SCHEMA_TASK_STATE.replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"))
+        // Indexes need the same defensive treatment: installs that predate the
+        // index definitions would never gain them otherwise (onCreate is only
+        // called for brand-new databases).
+        db.execSQL(INDEX_MESSAGES_LIVE)
+        db.execSQL(INDEX_SEGMENTS_ARTIFACT)
         return db
     }
 
@@ -221,17 +226,51 @@ class TranscriptDb private constructor(context: Context) :
      * Seal whatever is live right now (no-op when the view is empty), then
      * unseal the chosen historical batch. Returns how many messages were
      * moved back into the live view (0 = sealed id not found or empty).
+     *
+     * The live seal is applied only AFTER the target batch is known to
+     * exist, and seal+unseal run in one transaction: a switch to a missing
+     * or already-restored batch must never sweep the current chat into the
+     * archive (previously the live view vanished while the UI reported
+     * "That archived chat is empty."). The fresh seal timestamp is kept
+     * strictly ahead of the target's so the unseal can never pick up the
+     * freshly sealed rows.
      */
     @Synchronized
     fun switchToSealedSession(sealedMs: Long): Int {
         val db = openAndReady()
-        val sealNow = ContentValues().apply { put("sealed_ms", System.currentTimeMillis()) }
-        db.update("transcript_messages", sealNow, "sealed_ms IS NULL", null)
-        val unseal = ContentValues().apply { putNull("sealed_ms") }
-        return db.update(
-            "transcript_messages", unseal,
-            "sealed_ms = ?", arrayOf(sealedMs.toString()),
-        )
+        val exists = db.rawQuery(
+            "SELECT COUNT(*) FROM transcript_messages WHERE sealed_ms = ?",
+            arrayOf(sealedMs.toString()),
+        ).use { cur -> if (cur.moveToFirst()) cur.getInt(0) else 0 }
+        if (exists <= 0) return 0
+        // Pick a seal timestamp no existing batch uses, so the freshly sealed
+        // rows never merge into an unrelated archived session. Fresh seal is
+        // always strictly ahead of the target's, so the unseal below can never
+        // pick the freshly sealed rows up either.
+        var now = System.currentTimeMillis()
+        if (now <= sealedMs) now = sealedMs + 1
+        while (true) {
+            val clash = db.rawQuery(
+                "SELECT COUNT(*) FROM transcript_messages WHERE sealed_ms = ?",
+                arrayOf(now.toString()),
+            ).use { cur -> if (cur.moveToFirst()) cur.getInt(0) else 0 }
+            if (clash == 0) break
+            now += 1
+        }
+        db.beginTransaction()
+        try {
+            val sealNow = ContentValues().apply { put("sealed_ms", now) }
+            db.update("transcript_messages", sealNow, "sealed_ms IS NULL", null)
+            val unseal = ContentValues().apply { putNull("sealed_ms") }
+            val moved = db.update(
+                "transcript_messages", unseal,
+                "sealed_ms = ?", arrayOf(sealedMs.toString()),
+            )
+            if (moved > 0) db.setTransactionSuccessful()
+            return moved
+        } finally {
+            db.endTransaction()
+        }
     }
 
     @Synchronized

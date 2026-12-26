@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -279,7 +280,7 @@ private fun TableBlockView(block: Block.Table, color: Color) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(vertical = 2.dp)) {
-            TableRow(block.header, colCount, color, cellStyle, bold = true)
+            TableRow(block.header, colCount, color, cellStyle, bold = true, aligns = block.aligns)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -287,7 +288,7 @@ private fun TableBlockView(block: Block.Table, color: Color) {
                     .background(color.copy(alpha = 0.2f))
             )
             block.rows.forEachIndexed { idx, row ->
-                TableRow(row, colCount, color, cellStyle, bold = false)
+                TableRow(row, colCount, color, cellStyle, bold = false, aligns = block.aligns)
                 if (idx < block.rows.lastIndex) {
                     Box(
                         Modifier
@@ -308,6 +309,7 @@ private fun TableRow(
     color: Color,
     style: TextStyle,
     bold: Boolean,
+    aligns: List<TableAlign>,
 ) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
         repeat(colCount) { c ->
@@ -317,11 +319,16 @@ private fun TableRow(
             } else {
                 inlines
             }
+            val wrap = when (aligns.getOrNull(c)) {
+                TableAlign.CENTER -> Alignment.CenterHorizontally
+                TableAlign.RIGHT -> Alignment.End
+                else -> Alignment.Start
+            }
             MarkdownInlineText(
                 effective,
                 color,
                 style,
-                Modifier.weight(1f),
+                Modifier.weight(1f).wrapContentWidth(wrap),
             )
         }
     }
@@ -401,11 +408,18 @@ private fun MarkdownInlineText(
                 annotated.getStringAnnotations(URL_TAG, offset, offset)
                     .firstOrNull()
                     ?.let { ann ->
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(ann.item))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
+                        // Model-generated output is untrusted input: only open
+                        // http/https links in a browser; anything else (file://,
+                        // intent:, javascript:, ...) stays inert.
+                        val uri = runCatching { Uri.parse(ann.item) }.getOrNull()
+                        val scheme = uri?.scheme?.lowercase(java.util.Locale.US)
+                        if (scheme == "http" || scheme == "https") {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, uri)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
                         }
                     }
             },

@@ -111,6 +111,11 @@ class GenerationService : Service() {
                     context,
                     Intent(context, GenerationService::class.java),
                 )
+            }.onFailure {
+                // Not silent by design: a failed foreground-service start means
+                // the OS may freeze this process once backgrounded, which is
+                // exactly the failure this service exists to prevent.
+                android.util.Log.w("ShostaService", "startForegroundService failed", it)
             }
         }
 

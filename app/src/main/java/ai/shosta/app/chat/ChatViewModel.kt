@@ -1078,7 +1078,26 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
                                      historyIn: List<Pair<String, String>>,
                                      userText: String): List<Pair<String, String>>? {
                 val history = historyIn + ("user" to userText)
-                withContext(Dispatchers.IO) { LlamaEngine.startTurn(history) }
+                try {
+                    withContext(Dispatchers.IO) { LlamaEngine.startTurn(history) }
+                } catch (e: ShostaEngineException) {
+                    if (e.message?.contains("CONTEXT_OVERFLOW") == true) {
+                        // A failed turn leaves the engine idle but its KV may
+                        // hold a partially-reused prefix: clear it so the next
+                        // turn (benchmark or chat) starts from a clean slate,
+                        // and explain the real limit instead of dying with a
+                        // generic "benchmark failed" line.
+                        withContext(Dispatchers.IO) { LlamaEngine.clearContext("benchmark_overflow") }
+                        out.appendLine(label + "  [CONTEXT_OVERFLOW]")
+                        out.appendLine(
+                            "  this prompt does not fit the ${effectiveContextBudgetSnapshot()}-token context window; " +
+                                "raise the context length in Settings and re-run the benchmark.",
+                        )
+                        out.appendLine()
+                        return null
+                    }
+                    throw e
+                }
                 val sb = StringBuilder()
                 var capCounter = 0
                 var aborted = false
@@ -1190,9 +1209,15 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     // History drawer: list sealed past sessions and switch to one.
     // ------------------------------------------------------------------
 
-    /** Sealed sessions ("chats"), newest first. Read-only snapshot. */
-    fun historySessions(): List<TranscriptDb.SealedSession> =
-        runCatching { archive.listSealedSessions() }.getOrDefault(emptyList())
+    /**
+     * Sealed sessions ("chats"), newest first. Read-only snapshot. Suspends
+     * onto the IO dispatcher: the query runs SQLite and must never execute
+     * on the main thread from a composition effect.
+     */
+    suspend fun historySessions(): List<TranscriptDb.SealedSession> =
+        withContext(Dispatchers.IO) {
+            runCatching { archive.listSealedSessions() }.getOrDefault(emptyList())
+        }
 
     /**
      * Switch to an earlier chat. The current live view is sealed first

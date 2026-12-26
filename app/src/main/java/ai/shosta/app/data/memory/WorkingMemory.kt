@@ -173,7 +173,12 @@ data class WorkingMemory(
             """(?i)(?:^|[.!?]\s+)([^.!?\n]{0,160}?\b(?:must|never|always|only|do not|don't)\b[^.!?\n]{0,200}[.!?]?)""",
         )
         private val DECISION_LINE = Regex(
-            """(?i)(?:^|[.!?]\s+)([^.!?\n]{0,160}?\b(?:we(?:'ll| will)|let's|decision|decided|chosen|use)\b[^.!?\n]{0,200}[.!?]?)""",
+            // Explicit decision/commitment markers only. A bare "use" (or bare
+            // "let's"/"we'll") matches casual chat ("let's see how this goes",
+            // "how do I use grep") and pollutes the decision list, so the
+            // predicate now requires a first-person/plural actor in front of
+            // the verb.
+            """(?i)(?:^|[.!?]\s+)([^.!?\n]{0,160}?\b(?:decision|decided|chosen|chose|we'll (?:use|go with)|we will (?:use|go with)|i'll (?:use|go with)|i will (?:use|go with)|let's (?:use|go with))\b[^.!?\n]{0,200}[.!?]?)""",
         )
 
         private fun normalizeLine(s: String): String =

@@ -245,6 +245,8 @@ object InlineParser {
 
 object MarkdownParser {
 
+    private val TABLE_SEP_CELL = Regex("^:?-+:?$")
+
     fun parse(text: String): List<Block> = parseWithSpans(text).blocks
 
     fun parseWithSpans(text: String): ParseResult {
@@ -258,6 +260,9 @@ object MarkdownParser {
             val startLine = i
             val raw = lines[i]
             val trimmed = raw.trimStart()
+            // Computed once per line (cheap, guards on c0) so the list branch
+            // needs no second call and no !! force-unwrap.
+            val listMarker = listMarkerOf(trimmed)
 
             when {
                 trimmed.isEmpty() -> i++
@@ -316,8 +321,9 @@ object MarkdownParser {
                     i = j
                 }
 
-                listMarkerOf(trimmed) != null -> {
-                    val (ordered, startNum, _) = listMarkerOf(trimmed)!!
+                listMarker != null -> {
+                    val ordered = listMarker.first
+                    val startNum = listMarker.second
                     val items = mutableListOf<List<Inline>>()
                     var j = i
                     while (j < lines.size) {
@@ -439,7 +445,7 @@ object MarkdownParser {
         if (!sep.contains('-') || !sep.contains('|') && !sep.startsWith("-")) return false
         val cells = splitTableRow(lines[i + 1])
         if (cells.isEmpty()) return false
-        return cells.all { it.trim().matches(Regex("^:?-+:?$")) }
+        return cells.all { TABLE_SEP_CELL.matches(it.trim()) }
     }
 
     private fun splitTableRow(line: String): List<String> {

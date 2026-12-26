@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Application
 import android.util.Log
 import ai.shosta.app.util.CrashReports
+import ai.shosta.app.BuildConfig
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
@@ -142,7 +143,7 @@ class ShostaApplication : Application() {
             setPadding(36, 24, 36, 24)
         })
         android.app.AlertDialog.Builder(activity)
-            .setTitle("Shosta AI crashed - report (startupfix)")
+            .setTitle("Shosta AI crashed - report (${BuildConfig.VERSION_NAME})")
             .setView(scroll)
             .setCancelable(false)
             .setPositiveButton("Close app") { _, _ ->
@@ -161,7 +162,11 @@ class ShostaApplication : Application() {
             append("time: ")
                 .append(SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
                 .append('\n')
-            append("build: 0.1.0-startupfix\n")
+            append("build: ")
+                .append(BuildConfig.VERSION_NAME)
+                .append(" (vc ")
+                .append(BuildConfig.VERSION_CODE)
+                .append(")\n")
             append("thread: ").append(thread.name).append('\n')
             append("exception: ").append(throwable.toString()).append("\n\n")
             append(stack)
