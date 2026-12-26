@@ -472,6 +472,13 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         // it was left - including any interrupted streaming response. Runs
         // before any user interaction; cheap (single ordered scan).
         // 0.2.0 auto token manager: poll free RAM every 20 s.
+        // Shared assets: one-time legacy→shared voice migration, manifest
+        // reconciliation, and STT/TTS engine auto-init for installed packs.
+        // Runs on IO ahead of first use; failures stay lazy/non-fatal.
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { voiceController.migrateAndWarmUp() }
+                .onFailure { Log.w("ShostaUI", "voice warm-up failed", it) }
+        }
         viewModelScope.launch(Dispatchers.Default) {
             while (isActive) {
                 delay(20_000L)

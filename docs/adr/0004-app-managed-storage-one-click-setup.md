@@ -1,7 +1,7 @@
 # ADR-0004: App-managed storage; one-click brain download
 
 **Date**: 2026-12-23
-**Status**: accepted
+**Status**: accepted (superseded in part by [ADR-0010](0010-shared-asset-storage.md) — shared "Shosta AI" folder for assets; one-click semantics unchanged)
 **Deciders**: product owner (build prompt §2.1)
 
 ## Context

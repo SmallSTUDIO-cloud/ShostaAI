@@ -11,3 +11,4 @@
 | [0007](0007-vision-disabled.md) | Vision stays disabled until verified on the single brain | accepted | 2026-12-23 |
 | [0008](0008-signing-github-secrets.md) | Production signing via GitHub Actions Secrets; committed prototype key retired | proposed | 2026-12-23 |
 | [0009](0009-offline-voice-implementation.md) | Offline voice via sherpa-onnx + GitHub-release packs | accepted (device QA pending) | 2026-12-23 |
+| [0010](0010-shared-asset-storage.md) | Shared persistent "Shosta AI" asset storage + verified discovery | accepted | 2026-12-03 |

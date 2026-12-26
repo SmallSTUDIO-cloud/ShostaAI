@@ -42,6 +42,25 @@ class MainActivity : ComponentActivity() {
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* user's choice is final */ }
 
+    /**
+     * Open the system settings page for "All files access" (API 30+).
+     * Only reached from the recovery UI, only on explicit user tap — the app
+     * never opens it by itself and works fine without the grant.
+     */
+    private val manageAllFilesAccessIntent by lazy {
+        android.content.Intent(
+            android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            android.net.Uri.parse("package:$packageName"),
+        )
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Returning from the "All files access" settings page (or from anywhere
+        // else): re-probe so the recovery UI reflects the new grant immediately.
+        modelVm.reprobeSharedAccess()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Crash evidence display lives in ShostaApplication (CrashActivity),
@@ -64,6 +83,11 @@ class MainActivity : ComponentActivity() {
                     chatVm = chatVm,
                     onPickFolder = { pickFolder.launch(null) },
                     onPickModelFile = { pickModelFile.launch(arrayOf("*/*")) },
+                    onRequestSharedAccess = {
+                        // API < 30: no setting to open; the button simply hides there.
+                        runCatching { startActivity(manageAllFilesAccessIntent) }
+                    },
+                    onUseDiscoveredBrain = { modelVm.useDiscoveredBrain() },
                 )
             }
         }

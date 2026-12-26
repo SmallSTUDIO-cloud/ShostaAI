@@ -18,6 +18,10 @@ import kotlinx.coroutines.withContext
 import org.apache.commons.compress.archivers.ArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
+import ai.shosta.app.data.assets.AssetEntry
+import ai.shosta.app.data.assets.AssetKind
+import ai.shosta.app.data.assets.AssetManifest
+import ai.shosta.app.data.assets.SharedAssets
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -46,10 +50,13 @@ sealed interface VoiceInstallState {
 /**
  * Downloads + verifies + extracts the offline voice packs.
  *
- * Storage: app-specific external files dir (`Android/data/ai.shosta.app/
- * files/voice/<pack>/`) when available, internal files dir otherwise. No
- * permissions required; files vanish on uninstall (same contract as the
- * on-device brain). ~335 MB total across five packs.
+ * Storage: the shared, persistent `<shared>/Shosta AI/voice` folder when the
+ * OS grants direct shared-storage access (so packs survive uninstall /
+ * reinstall, exactly like the brain), otherwise the app-specific external
+ * files dir (`Android/data/ai.shosta.app/files/voice`) with internal files
+ * dir as a last resort. No permissions are requested; when Android blocks
+ * shared storage the app works normally but the packs are swept on uninstall
+ * (the UI says so — nothing is faked). ~335 MB total across five packs.
  *
  * Integrity: exact byte count per pack (GitHub asset size) + post-extract
  * layout check + a successful engine load surfaces corrupt packs. GitHub
@@ -59,10 +66,15 @@ sealed interface VoiceInstallState {
  * Atomicity: each pack is extracted into a sibling temp dir and renamed into
  * place only on success; a failed install never leaves a half-written pack
  * masquerading as installed. Part files resume across restarts.
+ *
+ * When the shared root is available, successfully installed packs are also
+ * recorded in `<root>/manifest.txt` so a reinstalled app re-discovers them
+ * without re-downloading.
  */
 class VoicePackManager(private val app: Application) {
 
-    private val root: File = resolveRoot(app)
+    private val sharedRoot: File? = SharedAssets.findDirectRoot(app)
+    private val root: File = sharedRoot?.let { SharedAssets.voiceDir(it) } ?: resolveRoot(app)
 
     private val _state = MutableStateFlow<VoiceInstallState>(VoiceInstallState.Idle)
     val state: StateFlow<VoiceInstallState> = _state.asStateFlow()
@@ -77,7 +89,142 @@ class VoicePackManager(private val app: Application) {
         return File(base, "voice")
     }
 
+    /** True when packs live in the shared, persistent folder (not swept on uninstall). */
+    fun isSharedRoot(): Boolean = sharedRoot != null
+
     fun voiceRootDir(): File = root
+
+    // ------------------------------------------------------------------
+    // Shared-storage manifest + legacy migration
+    // ------------------------------------------------------------------
+
+    private val manifestPrefs = app.getSharedPreferences("shosta_settings", android.content.Context.MODE_PRIVATE)
+    private val MIGRATED_FLAG = "shared_voice_migrated"
+
+    private fun assetId(spec: VoicePackSpec): String = "voice." + spec.id
+    private fun manifestKind(spec: VoicePackSpec): AssetKind =
+        when (spec.kind) {
+            VoicePackKind.STT -> AssetKind.STT
+            VoicePackKind.TTS -> AssetKind.TTS
+            VoicePackKind.LEXICON -> AssetKind.LEXICON
+        }
+    private fun relPath(spec: VoicePackSpec): String = "voice/${spec.installDirName}"
+
+    /** Record an installed pack in the shared manifest (no-op off shared root). */
+    private fun recordInstalled(spec: VoicePackSpec) {
+        sharedRoot?.let { root ->
+            SharedAssets.recordAsset(
+                root,
+                AssetEntry(
+                    id = assetId(spec),
+                    kind = manifestKind(spec),
+                    relPath = relPath(spec),
+                    sizeBytes = -1, // directory-layout entry; layout check governs
+                    sha256 = null,
+                    version = "1",
+                    installedMs = System.currentTimeMillis(),
+                ),
+            )
+        }
+    }
+
+    private fun forgetInstalled(spec: VoicePackSpec) {
+        sharedRoot?.let { root -> SharedAssets.forgetAsset(root, assetId(spec)) }
+    }
+
+    /**
+     * Converge the shared manifest with reality: installed packs get entries,
+     * vanished packs lose them. O(packs) filesystem stats; safe to call at
+     * every startup. No-op off the shared root.
+     */
+    fun reconcileManifest() {
+        val root = sharedRoot ?: return
+        val manifest = AssetManifest.load(SharedAssets.manifestFile(root))
+        for (spec in VoicePacks.ALL) {
+            val installed = isInstalled(spec)
+            val entry = manifest.find(assetId(spec))
+            when {
+                installed && entry == null -> recordInstalled(spec)
+                !installed && entry != null -> forgetInstalled(spec)
+            }
+        }
+    }
+
+    /**
+     * One-time migration of voice packs installed by older builds into the
+     * app-specific external/internal dir. Copies pack by pack into the shared
+     * root, verifies the layout there, and only then removes the legacy copy
+     * (no data loss on failure; the pack is retried on the next launch).
+     * Returns the number of packs migrated. No-op without a shared root.
+     */
+    fun migrateLegacyToSharedIfPossible(): Int {
+        val target = sharedRoot ?: return 0
+        if (manifestPrefs.getBoolean(MIGRATED_FLAG, false)) return 0
+        val legacy = resolveRoot(app)
+        if (legacy.absolutePath == root.absolutePath) {
+            manifestPrefs.edit().putBoolean(MIGRATED_FLAG, true).apply()
+            return 0
+        }
+        if (!legacy.isDirectory) {
+            manifestPrefs.edit().putBoolean(MIGRATED_FLAG, true).apply()
+            return 0
+        }
+        var migrated = 0
+        var clean = true
+        for (spec in VoicePacks.ALL) {
+            val src = File(legacy, spec.installDirName)
+            val dest = File(root, spec.installDirName)
+            if (!src.exists()) continue
+            if (dest.exists()) {
+                // Target already present (maybe complete): only drop the legacy
+                // copy once the shared copy verifies.
+                if (isInstalled(spec)) {
+                    deleteRecursively(src)
+                    recordInstalled(spec)
+                } else {
+                    clean = false
+                }
+                continue
+            }
+            val tmp = File(root, ".tmp-migrate-${spec.installDirName}-${System.nanoTime()}")
+            try {
+                if (!root.exists() && !root.mkdirs()) { clean = false; break }
+                copyRecursively(src, tmp)
+                if (!tmp.renameTo(dest)) {
+                    clean = false
+                    deleteRecursively(tmp)
+                    continue
+                }
+                if (isInstalled(spec)) {
+                    deleteRecursively(src)
+                    recordInstalled(spec)
+                    migrated++
+                } else {
+                    // Copied but broken: remove the half-migrated copy, keep legacy.
+                    deleteRecursively(dest)
+                    clean = false
+                }
+            } catch (_: Exception) {
+                deleteRecursively(tmp)
+                clean = false
+            }
+        }
+        if (clean) manifestPrefs.edit().putBoolean(MIGRATED_FLAG, true).apply()
+        return migrated
+    }
+
+    private fun copyRecursively(src: File, dest: File) {
+        if (src.isDirectory) {
+            if (!dest.mkdirs() && !dest.isDirectory) throw IOException("could not create ${dest.absolutePath}")
+            for (child in src.listFiles() ?: emptyArray()) {
+                copyRecursively(child, File(dest, child.name))
+            }
+        } else {
+            src.inputStream().use { input ->
+                dest.outputStream().use { output -> input.copyTo(output, BUFFER) }
+            }
+        }
+    }
 
     fun packDir(spec: VoicePackSpec): File = File(root, spec.installDirName)
 
@@ -117,7 +264,7 @@ class VoicePackManager(private val app: Application) {
         stop()
         var ok = true
         VoicePacks.ALL.forEach { spec ->
-            if (!deleteRecursively(packDir(spec))) ok = false
+            if (!deleteRecursively(packDir(spec))) ok = false else forgetInstalled(spec)
         }
         // Clean any stray temp dirs from interrupted installs.
         root.listFiles()?.filter { it.isDirectory && it.name.startsWith(".tmp-") }?.forEach {
@@ -210,6 +357,7 @@ class VoicePackManager(private val app: Application) {
             if (target.length() != spec.archiveBytes) {
                 throw IOException("Installed ${spec.archiveName} has the wrong size - press Retry.")
             }
+            recordInstalled(spec)
             return
         }
         // --- extract (temp dir → atomic rename) -------------------------------
@@ -232,6 +380,7 @@ class VoicePackManager(private val app: Application) {
                 "Extracted ${spec.archiveName} does not look like a complete voice pack - press Retry.",
             )
         }
+        recordInstalled(spec)
     }
 
     private suspend fun transfer(spec: VoicePackSpec, part: File, index: Int, count: Int) =

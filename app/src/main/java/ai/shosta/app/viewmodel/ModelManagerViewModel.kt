@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.util.Log
 import ai.shosta.app.ModelConfig
 import ai.shosta.app.chat.ChatViewModel
 import ai.shosta.app.download.DownloadState
@@ -15,6 +16,10 @@ import ai.shosta.app.engine.EngineParams
 import ai.shosta.app.engine.LlamaEngine
 import ai.shosta.app.storage.ModelRepository
 import ai.shosta.app.storage.RegisteredModel
+import ai.shosta.app.data.assets.BrainDecision
+import ai.shosta.app.data.assets.BrainResolver
+import ai.shosta.app.data.assets.RegistrationState
+import ai.shosta.app.data.assets.SharedAssets
 import ai.shosta.app.diagnostics.DeviceCapabilities
 import ai.shosta.app.diagnostics.DeviceTier
 import ai.shosta.app.diagnostics.ContextBudget
@@ -62,6 +67,20 @@ data class AppState(
     val permissionLost: Boolean = false,
     /** True only while the native model is actually resident in memory. */
     val isModelLoaded: Boolean = false,
+    /**
+     * Label of a *discovered*-but-not-registered brain copy in the shared
+     * "Shosta AI" folder (or app-private storage), when the user's own
+     * registration is unreachable. Shown as an explicit recovery choice —
+     * the app never switches to a copy silently.
+     */
+    val discoveredBrainLabel: String? = null,
+    /**
+     * True when direct access to shared storage is unavailable right now
+     * (e.g. after reinstall without the re-grant). Assets may still exist
+     * on the device — Android just will not show them to us until the user
+     * grants access again. Drives the honest "permission needed" explainer.
+     */
+    val sharedAccessBlocked: Boolean = false,
 )
 
 /**
@@ -74,7 +93,16 @@ data class AppState(
 class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     private val repo = ModelRepository(app)
-    private val appStore = AppManagedStore(app)
+    // Shared persistent root, when the OS grants direct shared-storage access
+    // ("All files access" on Android 11+, or legacy WRITE_EXTERNAL_STORAGE on
+    // Android <= 9). When present, brain downloads and verification happen
+    // inside "<shared>/Shosta AI/model" and survive uninstall / reinstall.
+    // When absent, everything falls back to app-specific storage exactly as
+    // before (swept on uninstall, documented, one-click).
+    private val sharedRoot: File? = SharedAssets.findDirectRoot(app)
+    private val appStore = sharedRoot
+        ?.let { AppManagedStore(app, SharedAssets.modelDir(it)) }
+        ?: AppManagedStore(app)
     private val downloader = ModelDownloader(repo, viewModelScope)
     private val appDownloader = AppManagedDownloader(appStore, viewModelScope)
     private val settingsPrefs = app.getSharedPreferences("shosta_settings", Context.MODE_PRIVATE)
@@ -130,6 +158,20 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { refreshOnStartup() }
     }
 
+    private fun brainManifestEntry() = ai.shosta.app.data.assets.AssetEntry(
+        id = SharedAssets.BRAIN_ASSET_ID,
+        kind = ai.shosta.app.data.assets.AssetKind.MODEL_BRAIN,
+        relPath = SharedAssets.brainRelPath(),
+        sizeBytes = ModelConfig.SIZE_BYTES,
+        sha256 = ModelConfig.SHA256,
+        version = "1",
+        installedMs = System.currentTimeMillis(),
+    )
+
+    private fun recordBrainInManifest() {
+        sharedRoot?.let { root -> SharedAssets.recordAsset(root, brainManifestEntry()) }
+    }
+
     // ------------------------------------------------------------------
     // Startup / discovery
     // ------------------------------------------------------------------
@@ -137,28 +179,109 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun refreshOnStartup() = withContext(Dispatchers.IO) {
         try {
             val app = getApplication<Application>()
-            // 1) App-managed file present and unverified-complete? Verify it now
-            //    (survives process death between download and verification).
-            val appFinal = appStore.finalFile()
-            if (appFinal.exists() && appFinal.length() == ModelConfig.SIZE_BYTES) {
-                val reg = repo.registeredModel()
-                if (reg == null || reg.uri.scheme != "file") {
-                    _state.update { it.copy(phase = ModelPhase.Verifying) }
-                    verifyAndRegisterAppManaged()
-                    return@withContext
-                }
+            val shared = sharedRoot
+            val sharedBlocked = !SharedAssets.canUseDirectSharedStorage(app)
+
+            // 0) Converge the shared manifest with the filesystem (drop entries
+            //    whose files vanished); cheap, and keeps the manifest honest.
+            shared?.let { root ->
+                SharedAssets.mutateManifest(root) { SharedAssets.pruneMissing(it, root) }
             }
+
+            // One-time best-effort move of a pre-existing app-private brain
+            // into the shared folder (survives reinstall after this). Rename
+            // when possible, else copy+verify+delete; on ANY failure the
+            // original file stays untouched.
+            migrateLegacyBrainToSharedIfPossible()
+
+            val sharedBrainPresent = shared?.let { SharedAssets.findPresentBrain(it) } != null
+            val appFinal = appStore.finalFile()
+            val appManagedPresent = appFinal.exists() && appFinal.length() == ModelConfig.SIZE_BYTES
+
             val reg = repo.registeredModel()
-            when {
-                reg == null -> _state.update {
-                    it.copy(phase = ModelPhase.NotInstalled, registered = null, permissionLost = false)
+            val regValid = reg != null && reg.verified && repo.modelUriStillAccessible(reg.uri)
+            val decision = BrainResolver.resolve(
+                registration = when {
+                    reg == null -> RegistrationState.None
+                    regValid -> RegistrationState.Valid
+                    else -> RegistrationState.Unavailable
+                },
+                sharedValid = sharedBrainPresent,
+                appManagedValid = appManagedPresent,
+            )
+
+            when (decision) {
+                BrainDecision.UseUserRegistration -> {
+                    val r = reg ?: return@withContext
+                    CrashReports.appendBreadcrumb(app, "auto-load: user registration valid, opening model pfd")
+                    loadModel(r)
                 }
-                reg.verified && repo.modelUriStillAccessible(reg.uri) -> {
-                    CrashReports.appendBreadcrumb(app, "auto-load: verified, opening model pfd")
-                    loadModel(reg)
+
+                BrainDecision.ShowRecovery -> {
+                    // The user's explicit pick is missing/unreadable. Never fall
+                    // back silently: show the recovery chooser (re-pick file, or
+                    // switch to a discovered copy — the user taps one).
+                    val discovered = sharedBrainPresentLabel() ?: appManagedPresentLabel()
+                    _state.update {
+                        it.copy(
+                            phase = ModelPhase.NotInstalled,
+                            registered = reg,
+                            permissionLost = true,
+                            discoveredBrainLabel = discovered,
+                            sharedAccessBlocked = sharedBlocked,
+                        )
+                    }
                 }
-                else -> _state.update {
-                    it.copy(phase = ModelPhase.NotInstalled, registered = reg, permissionLost = true)
+
+                BrainDecision.AutoRegisterShared -> {
+                    _state.update { it.copy(phase = ModelPhase.Verifying, sharedAccessBlocked = false) }
+                    val verified = shared?.let { SharedAssets.verifyBrain(it) }
+                    if (verified != null) {
+                        val uri = android.net.Uri.fromFile(verified)
+                        repo.registerModel(uri, verified = true)
+                        recordBrainInManifest()
+                        val fresh = repo.registeredModel()
+                        if (fresh != null) {
+                            CrashReports.appendBreadcrumb(app, "auto-load: shared 'Shosta AI' brain auto-registered")
+                            loadModel(fresh)
+                        }
+                    } else {
+                        // A file was found but failed verification. Do not register
+                        // it; fall back to the app-private copy when one is valid
+                        // (only reachable when no shared root exists — otherwise
+                        // appStore already IS the shared file, already hashed),
+                        // otherwise surface an honest error.
+                        if (shared == null && appManagedPresent) {
+                            verifyAndRegisterAppManaged()
+                        } else {
+                            _state.update {
+                                it.copy(
+                                    phase = ModelPhase.Error(
+                                        "The shared brain file failed verification (size/SHA-256). " +
+                                            "It may be corrupt or partially downloaded — delete it " +
+                                            "from the Shosta AI folder or download again."
+                                    ),
+                                    sharedAccessBlocked = sharedBlocked,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                BrainDecision.AutoRegisterAppManaged -> {
+                    // Pre-existing behaviour: verify + register the app-private copy.
+                    _state.update { it.copy(phase = ModelPhase.Verifying, sharedAccessBlocked = sharedBlocked) }
+                    verifyAndRegisterAppManaged()
+                }
+
+                BrainDecision.NotInstalled -> _state.update {
+                    it.copy(
+                        phase = ModelPhase.NotInstalled,
+                        registered = null,
+                        permissionLost = false,
+                        discoveredBrainLabel = null,
+                        sharedAccessBlocked = sharedBlocked,
+                    )
                 }
             }
         } catch (t: Throwable) {
@@ -172,6 +295,121 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                     isModelLoaded = false,
                 )
             }
+        }
+    }
+
+    private fun sharedBrainPresentLabel(): String? {
+        val root = sharedRoot ?: return null
+        val f = SharedAssets.findPresentBrain(root) ?: return null
+        return "${f.name} · ${humanBytes(f.length())} · ${f.parentFile?.parentFile?.path ?: f.absolutePath}"
+    }
+
+    private fun appManagedPresentLabel(): String? {
+        val f = appStore.finalFile()
+        return if (f.exists() && f.length() == ModelConfig.SIZE_BYTES) {
+            "${f.name} · ${humanBytes(f.length())} · app storage"
+        } else null
+    }
+
+    /**
+     * One-time move of a previously downloaded app-private brain into the
+     * shared "Shosta AI" folder so it survives the next reinstall. Rename
+     * first (same volume); on cross-device failure, copy + size-check +
+     * delete the original. ANY failure leaves the original untouched.
+     */
+    private fun migrateLegacyBrainToSharedIfPossible() {
+        val root = sharedRoot ?: return
+        val prefs = getApplication<Application>().getSharedPreferences("shosta_settings", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("shared_brain_migrated", false)) return
+        val legacy = AppManagedStore(getApplication()).finalFile() // app-private path (no override)
+        val target = SharedAssets.brainFile(root)
+        if (target.exists()) {
+            prefs.edit().putBoolean("shared_brain_migrated", true).apply()
+            return
+        }
+        if (!legacy.exists() || legacy.length() != ModelConfig.SIZE_BYTES) return
+        try {
+            val modelDir = SharedAssets.modelDir(root)
+            if (!modelDir.exists() && !modelDir.mkdirs()) return
+            val partTarget = SharedAssets.brainPartFile(root)
+            val src = legacy
+            var moved = src.renameTo(target)
+            if (!moved) {
+                // Cross-device: copy + verify size, then delete the source.
+                src.inputStream().use { input ->
+                    partTarget.outputStream().use { output -> input.copyTo(output, 1 shl 16) }
+                }
+                if (partTarget.length() == ModelConfig.SIZE_BYTES) {
+                    moved = partTarget.renameTo(target)
+                    if (moved) src.delete()
+                } else {
+                    partTarget.delete()
+                }
+            }
+            if (moved) {
+                // If the user's registration pointed at the file we just moved,
+                // re-point it at the new shared location. It is the SAME file —
+                // this is not a silent switch to a different brain.
+                val reg = repo.registeredModel()
+                if (reg?.uri?.scheme == "file" && reg.uri.path == legacy.absolutePath) {
+                    repo.registerModel(android.net.Uri.fromFile(target), verified = true)
+                    recordBrainInManifest()
+                }
+                prefs.edit().putBoolean("shared_brain_migrated", true).apply()
+                Log.i("ShostaModel", "moved app-private brain into shared storage: ${target.absolutePath}")
+            }
+        } catch (t: Throwable) {
+            Log.w("ShostaModel", "brain migration to shared storage failed (private copy kept)", t)
+        }
+    }
+
+    /**
+     * Recovery action from the "your brain is unreachable" screen: explicitly
+     * switch to the discovered shared/app-private copy. Hash-verified before
+     * anything is registered; the old registration is replaced ONLY because
+     * the user tapped this button.
+     */
+    fun useDiscoveredBrain() {
+        viewModelScope.launch {
+            val shared = sharedRoot
+            _state.update { it.copy(phase = ModelPhase.Verifying, permissionLost = false) }
+            withContext(Dispatchers.IO) {
+                try {
+                    val verified = shared?.let { SharedAssets.verifyBrain(it) }
+                    if (verified != null) {
+                        val uri = android.net.Uri.fromFile(verified)
+                        repo.registerModel(uri, verified = true)
+                        recordBrainInManifest()
+                        repo.registeredModel()?.let { loadModel(it) }
+                        return@withContext
+                    }
+                    val appFinal = appStore.finalFile()
+                    if (shared == null && appFinal.exists() && appFinal.length() == ModelConfig.SIZE_BYTES) {
+                        verifyAndRegisterAppManaged()
+                        return@withContext
+                    }
+                    _state.update {
+                        it.copy(
+                            phase = ModelPhase.Error(
+                                "The discovered copy could not be verified. " +
+                                    "Re-pick the brain file or download it again."
+                            )
+                        )
+                    }
+                } catch (t: Throwable) {
+                    _state.update {
+                        it.copy(phase = ModelPhase.Error(t.message ?: t.javaClass.simpleName))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Re-probe shared-storage access (e.g. after returning from Settings). */
+    fun reprobeSharedAccess() {
+        viewModelScope.launch {
+            val blocked = !SharedAssets.canUseDirectSharedStorage(getApplication())
+            _state.update { it.copy(sharedAccessBlocked = blocked) }
         }
     }
 
@@ -355,6 +593,8 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
         val uri = android.net.Uri.fromFile(appStore.finalFile())
         repo.registerModel(uri, verified = true)
+        // Keep the shared manifest in sync when the store is the shared root.
+        recordBrainInManifest()
         val reg = repo.registeredModel()
             ?: throw IllegalStateException("registration failed")
         loadModel(reg)
@@ -617,7 +857,18 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Human-readable description of where the model lives right now. */
     fun storageLocationText(): String {
+        val shared = sharedRoot
         val reg = repo.registeredModel()
+        if (shared != null) {
+            val regPath = reg?.uri?.takeIf { it.scheme == "file" }?.path
+            val modelDir = SharedAssets.modelDir(shared).absolutePath
+            // Shared when the active registration is the shared file (or nothing
+            // is registered yet but the shared root is in use).
+            if (regPath == null || regPath.startsWith(modelDir)) {
+                return "Shared folder \"${SharedAssets.ROOT_DIR_NAME}\" ($modelDir). " +
+                    "Survives app uninstall/reinstall."
+            }
+        }
         return if (reg?.uri?.scheme == "file") {
             "App storage (Android/data/ai.shosta.app/files/Download/ShostaAI). " +
                 "Visible on-device and removable via Files or app uninstall."

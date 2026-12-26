@@ -230,6 +230,28 @@ fun SettingsSheet(
             InfoRow("Stored in", location)
             val free = remember(diagNonce) { vm.availableStorageBytes() }
             if (free >= 0) InfoRow("Free storage", humanBytes(free))
+            if (state.sharedAccessBlocked) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Shared “Shosta AI” folder unavailable: Android blocks apps from shared " +
+                        "storage unless you grant “All files access”. Granting it lets the app " +
+                        "keep the brain and voice packs across uninstall/reinstall — otherwise " +
+                        "it uses app-private storage and re-downloads are needed after reinstall.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.height(2.dp))
+                TextButton(onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                android.net.Uri.parse("package:${context.packageName}"),
+                            ),
+                        )
+                    }
+                }) { Text("Grant “All files access” (opens Settings)") }
+            }
             Spacer(Modifier.height(6.dp))
 
             TextButton(onClick = onPickModelFile) {

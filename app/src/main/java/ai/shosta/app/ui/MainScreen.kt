@@ -20,6 +20,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +64,8 @@ fun MainScreen(
     chatVm: ChatViewModel,
     onPickFolder: () -> Unit,
     onPickModelFile: () -> Unit,
+    onRequestSharedAccess: () -> Unit = {},
+    onUseDiscoveredBrain: () -> Unit = {},
 ) {
     val state by modelVm.state.asComposeState()
     val messages by chatVm.messages.asComposeState()
@@ -229,6 +232,8 @@ fun MainScreen(
                         onOneTapInstall = { modelVm.startOneTapInstall() },
                         onPickFolder = onPickFolder,
                         onPickModelFile = onPickModelFile,
+                        onUseDiscoveredBrain = onUseDiscoveredBrain,
+                        onRequestSharedAccess = onRequestSharedAccess,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -400,6 +405,8 @@ private fun ModelGatePanel(
     onOneTapInstall: () -> Unit,
     onPickFolder: () -> Unit,
     onPickModelFile: () -> Unit,
+    onUseDiscoveredBrain: () -> Unit,
+    onRequestSharedAccess: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -462,9 +469,38 @@ private fun ModelGatePanel(
         }
         if (state.permissionLost) {
             Spacer(Modifier.height(10.dp))
+            if (state.sharedAccessBlocked) {
+                Text(
+                    "Android blocks apps from shared storage until access is granted. " +
+                        "If your files live in the shared “Shosta AI” folder, they are likely " +
+                        "still on this device - Android just will not open them until access is " +
+                        "granted again. Otherwise this is why the download is needed again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(onClick = onRequestSharedAccess) {
+                    Text("Allow “All files access” (opens Settings)")
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            if (state.discoveredBrainLabel != null) {
+                Text(
+                    "A complete brain was found on this device:\n${state.discoveredBrainLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = onUseDiscoveredBrain) {
+                    Text("Use this copy")
+                }
+                Spacer(Modifier.height(4.dp))
+            }
             Text(
-                "Your model file may still be on this device from a previous install. " +
-                    "\u201CFind Existing AI Brain\u201D reconnects it without downloading again.",
+                "Or use \u201CFind Existing AI Brain\u201D to reconnect your own file " +
+                    "without downloading again.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.Center,

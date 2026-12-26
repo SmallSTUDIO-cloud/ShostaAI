@@ -115,6 +115,43 @@ class VoiceController(
 
     fun packsReady(): Boolean = VoicePacks.forLanguage(currentLanguage()).all { packs.isInstalled(it) }
 
+    /**
+     * Startup path (called once per process from the view model):
+     *  1) migrate any legacy app-private voice packs into the shared
+     *     "Shosta AI" folder when the OS allows it (verify-then-delete),
+     *  2) converge the shared manifest with the filesystem,
+     *  3) auto-initialize the STT/TTS engines for the installed packs so the
+     *     first voice tap is instant. Failures are logged and ignored; the
+     *     lazy path still works and would surface its own honest error.
+     */
+    fun migrateAndWarmUp() {
+        runCatching { packs.migrateLegacyToSharedIfPossible() }
+            .onFailure { android.util.Log.w("ShostaVoice", "voice migration failed", it) }
+        runCatching { packs.reconcileManifest() }
+            .onFailure { android.util.Log.w("ShostaVoice", "voice manifest reconcile failed", it) }
+        if (!packsReady()) return
+        synchronized(this@VoiceController) {
+            try {
+                if (recognizer == null) {
+                    recognizer = createRecognizer(currentLanguage())
+                    recognizerLanguage = currentLanguage()
+                    android.util.Log.i("ShostaVoice", "STT engine auto-initialized at startup")
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("ShostaVoice", "auto-init STT failed (lazy path unaffected)", t)
+            }
+            try {
+                if (tts == null) {
+                    tts = createTts(currentLanguage())
+                    ttsLanguage = currentLanguage()
+                    android.util.Log.i("ShostaVoice", "TTS engine auto-initialized at startup")
+                }
+            } catch (t: Throwable) {
+                android.util.Log.w("ShostaVoice", "auto-init TTS failed (lazy path unaffected)", t)
+            }
+        }
+    }
+
     /** True when the TTS packs (not STT) for the current language are installed. */
     fun ttsReady(): Boolean =
         VoicePacks.forLanguage(currentLanguage())

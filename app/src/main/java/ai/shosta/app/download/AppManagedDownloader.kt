@@ -22,14 +22,15 @@ import java.net.URL
 import kotlin.coroutines.coroutineContext
 
 /**
- * App-managed (no SAF) model storage + downloader — the DEFAULT path.
+ * App-managed (no SAF) model storage + downloader.
  *
  * Files live under the app-specific external files dir
  *   <shared-storage>/Android/data/ai.shosta.app/files/Download/ShostaAI
- * No permissions are required on any API level ≥ 26, files are removed
- * when the app is uninstalled (documented, by design), and every other
- * app/file manager can see them. A SAF shared-folder install remains
- * supported end-to-end for users who prefer it (see Settings).
+ * by default (no permissions, swept on uninstall), or — when the OS grants
+ * direct shared-storage access (see [ai.shosta.app.data.assets.SharedAssets]) —
+ * inside the persistent `<shared>/Shosta AI/model` folder via [dirOverride],
+ * so the brain survives uninstall + reinstall. A SAF shared-folder install
+ * remains supported end-to-end for users who prefer it (see Settings).
  *
  * Same wire behavior as the SAF downloader:
  *  - HTTP Range resume from `.part`, restart from 0 if the server ignores it
@@ -37,12 +38,13 @@ import kotlin.coroutines.coroutineContext
  *  - pause keeps the partial file; cancel deletes it
  *  - SHA-256 is verified by the caller; only verified files register
  */
-class AppManagedStore(context: Context) {
+class AppManagedStore(context: Context, dirOverride: File? = null) {
 
-    private val dir: File = File(
-        context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS),
-        "ShostaAI",
-    )
+    private val dir: File = dirOverride
+        ?: File(
+            context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS),
+            "ShostaAI",
+        )
 
     fun modelDir(): File = dir
 
