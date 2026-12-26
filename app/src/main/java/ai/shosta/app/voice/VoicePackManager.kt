@@ -243,7 +243,10 @@ class VoicePackManager(private val app: Application) {
             }
             var conn: HttpURLConnection? = openConnection(spec.url, offset)
             try {
-                var code = conn?.responseCode ?: throw IOException("could not open the voice download connection")
+                // openConnection() never returns null here (see its signature);
+                // the nullable local exists only because resuming can close +
+                // reopen it.
+                var code = requireNotNull(conn) { "fresh HTTP connection unexpectedly null" }.responseCode
                 if (code == HttpURLConnection.HTTP_OK && offset > 0) {
                     conn.disconnect(); conn = null
                     part.delete(); offset = 0L
