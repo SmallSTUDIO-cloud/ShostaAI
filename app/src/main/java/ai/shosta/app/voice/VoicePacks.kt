@@ -1,5 +1,7 @@
 package ai.shosta.app.voice
 
+import java.io.File
+
 /**
  * Offline voice (Chunk 6): the five downloadable packs that power Bangla +
  * English speech-to-text and text-to-speech. They are fetched from the
@@ -121,4 +123,40 @@ object VoicePacks {
     }
 
     const val TOTAL_BYTES: Long = 87_289_525L + 127_887_156L + 108_053_596L + 21_090_429L + 6_305_773L
+}
+
+/**
+ * Pure filesystem layout verification for an installed pack directory.
+ * Deliberately free of Android dependencies so the same rule is shared by
+ * the downloader, the SAF importer and the manifest reconciler, and is
+ * unit-testable on the JVM.
+ */
+object VoicePackLayout {
+    /**
+     * True when [dir] looks like a complete install of [spec]:
+     *  - single-file packs (rawFileName): the file exists with the exact byte size;
+     *  - archive packs: at least [VoicePackSpec.minOnnxFiles] non-empty .onnx
+     *    files, at least [VoicePackSpec.minFiles] regular files, and a
+     *    tokens.txt unless the pack is a shared lexicon.
+     */
+    fun isInstalledIn(dir: File, spec: VoicePackSpec): Boolean {
+        val raw = spec.rawFileName
+        if (raw != null) {
+            val f = File(dir, raw)
+            return f.isFile && f.length() == spec.archiveBytes
+        }
+        if (!dir.isDirectory) return false
+        var onnx = 0
+        var files = 0
+        var tokens = false
+        dir.walkTopDown().maxDepth(4).forEach { f ->
+            if (f.isFile) {
+                files++
+                if (f.name == "tokens.txt") tokens = true
+                if (f.name.endsWith(".onnx", ignoreCase = true) && f.length() > 0L) onnx++
+            }
+        }
+        val tokensOk = if (spec.kind == VoicePackKind.LEXICON) true else tokens
+        return onnx >= spec.minOnnxFiles && files >= spec.minFiles && tokensOk
+    }
 }

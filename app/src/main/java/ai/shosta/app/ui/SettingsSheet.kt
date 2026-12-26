@@ -58,6 +58,8 @@ fun SettingsSheet(
     onPickModelFile: () -> Unit,
     voiceState: ai.shosta.app.voice.VoiceController.UiState,
     voiceInstallState: ai.shosta.app.voice.VoiceInstallState,
+    voiceImportState: ai.shosta.app.voice.VoiceImportState = ai.shosta.app.voice.VoiceImportState.Idle,
+    onImportVoicePacks: () -> Unit = {},
 ) {
     val state by vm.state.asComposeState()
     val settings by vm.settings.asComposeState()
@@ -386,6 +388,54 @@ fun SettingsSheet(
                         }
                     }
                 }
+            }
+            // SAF restore: reuse packs already on this device (e.g. the shared
+            // Shosta AI folder) without a re-download. Works with All files
+            // access OFF — the picker grants its own scoped permission.
+            TextButton(onClick = onImportVoicePacks) {
+                Text("Restore voice packs from folder")
+            }
+            Text(
+                "Brings back packs saved in a folder on this device — no re-download. " +
+                    "Pick the “Shosta AI” folder (or its voice/ subfolder).",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            when (val imp = voiceImportState) {
+                is ai.shosta.app.voice.VoiceImportState.Running -> {
+                    Spacer(Modifier.height(4.dp))
+                    InfoRow(
+                        "Restoring",
+                        if (imp.packTitle.isBlank()) "Reading folder…"
+                        else "${imp.packIndex + 1}/${imp.packCount} · ${imp.packTitle}",
+                    )
+                }
+                is ai.shosta.app.voice.VoiceImportState.Completed -> {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Restored ${imp.imported.size} pack(s) · already present ${imp.alreadyPresent.size}." +
+                            if (imp.failed.isNotEmpty()) {
+                                " Not found or unreadable: ${imp.failed.joinToString()} - press Retry or download normally."
+                            } else {
+                                ""
+                            },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (imp.failed.isNotEmpty()) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
+                    )
+                }
+                is ai.shosta.app.voice.VoiceImportState.Error -> {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        imp.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                ai.shosta.app.voice.VoiceImportState.Idle -> Unit
             }
             Spacer(Modifier.height(10.dp))
 

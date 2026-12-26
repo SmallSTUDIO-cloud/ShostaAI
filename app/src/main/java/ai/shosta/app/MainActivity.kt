@@ -32,6 +32,12 @@ class MainActivity : ComponentActivity() {
             if (uri != null) modelVm.onModelFilePicked(uri)
         }
 
+    /** Folder picker for restoring voice packs from the shared Shosta AI folder (SAF). */
+    private val pickVoiceRestoreTree =
+        registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) chatVm.importVoicePacksFromTree(uri)
+        }
+
     /**
      * Android 13+ requires a runtime grant for POST_NOTIFICATIONS. Without
      * it the foreground service still keeps generation running in the
@@ -88,6 +94,7 @@ class MainActivity : ComponentActivity() {
                         runCatching { startActivity(manageAllFilesAccessIntent) }
                     },
                     onUseDiscoveredBrain = { modelVm.useDiscoveredBrain() },
+                    onImportVoicePacks = { pickVoiceRestoreTree.launch(null) },
                 )
             }
         }

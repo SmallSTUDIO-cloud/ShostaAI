@@ -406,11 +406,25 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Re-probe shared-storage access (e.g. after returning from Settings). */
+    /**
+     * Re-probe shared-storage access (e.g. after returning from the Settings
+     * page). When access was JUST restored (e.g. the user re-granted All
+     * files access after a reinstall), re-run full startup discovery so a
+     * shared brain/voice packs are reused instead of re-downloaded.
+     */
     fun reprobeSharedAccess() {
         viewModelScope.launch {
+            val wasBlocked = _state.value.sharedAccessBlocked
             val blocked = !SharedAssets.canUseDirectSharedStorage(getApplication())
             _state.update { it.copy(sharedAccessBlocked = blocked) }
+            val busy = _state.value.isModelLoaded ||
+                _state.value.phase == ModelPhase.Loading ||
+                _state.value.phase == ModelPhase.Verifying
+            if (wasBlocked && !blocked && !busy) {
+                // Access restored: scan again and reuse what is there —
+                // never a re-download just because Settings was reopened.
+                withContext(Dispatchers.IO) { refreshOnStartup() }
+            }
         }
     }
 
@@ -423,10 +437,60 @@ class ModelManagerViewModel(app: Application) : AndroidViewModel(app) {
                 // Validate-before-download: a usable model is already there.
                 _state.update { it.copy(phase = ModelPhase.NotInstalled) }
                 loadModel(reg)
-            } else {
-                startDownload(uri)
+                return@launch
+            }
+            // Reuse path: the picked folder may already contain a complete
+            // brain (e.g. the shared “Shosta AI” folder after a reinstall,
+            // or a folder of a previous install). Verify size + SHA-256 and
+            // register it instead of re-downloading 1.3 GB.
+            _state.update { it.copy(phase = ModelPhase.Verifying) }
+            val found = withContext(Dispatchers.IO) { findAndVerifyBrainInTree(uri) }
+            if (found != null) {
+                repo.persistModelPermission(found)
+                repo.registerModel(found, verified = true)
+                val fresh = repo.registeredModel()
+                if (fresh != null) {
+                    loadModel(fresh)
+                    return@launch
+                }
+            }
+            // Nothing usable in the folder — proceed with the (resumable) download.
+            startDownload(uri)
+        }
+    }
+
+    /**
+     * Scan a SAF tree for a usable brain, in order:
+     *   1. current final name, SHA-256 verified;
+     *   2. legacy pre-0.2.0 hub-side file name, SHA-256 verified;
+     *   3. a complete `.part` (download interrupted by reinstall): promoted
+     *      to the final name instead of re-downloaded.
+     * Returns null when nothing usable is present. Never deletes the user's
+     * files; only a stale final is replaced when a verified `.part` is
+     * promoted.
+     */
+    private fun findAndVerifyBrainInTree(treeUri: Uri): Uri? {
+        for (name in listOf(ModelConfig.SAVE_FILE_NAME, ModelConfig.LEGACY_SAVE_FILE_NAME)) {
+            val doc = repo.findChild(treeUri, name) ?: continue
+            if (repo.querySize(doc) != ModelConfig.SIZE_BYTES) continue
+            val hash = runCatching { repo.sha256(doc) }.getOrNull() ?: continue
+            if (hash.equals(ModelConfig.SHA256, ignoreCase = true)) return doc
+        }
+        val part = repo.findChild(treeUri, ModelConfig.SAVE_PART_FILE_NAME)
+            ?: repo.findChild(treeUri, ModelConfig.LEGACY_SAVE_FILE_NAME + ".part")
+        if (part != null && repo.querySize(part) == ModelConfig.SIZE_BYTES) {
+            val hash = runCatching { repo.sha256(part) }.getOrNull()
+            if (hash != null && hash.equals(ModelConfig.SHA256, ignoreCase = true)) {
+                // Promote the complete .part: drop any stale/corrupt final first.
+                repo.findChild(treeUri, ModelConfig.SAVE_FILE_NAME)?.let { repo.deleteDocument(it) }
+                return if (repo.renameDocument(part, ModelConfig.SAVE_FILE_NAME)) {
+                    repo.findChild(treeUri, ModelConfig.SAVE_FILE_NAME) ?: part
+                } else {
+                    part // rename refused by the provider — register the .part itself
+                }
             }
         }
+        return null
     }
 
     fun startDownload(treeUri: Uri? = repo.savedTreeUri()) {

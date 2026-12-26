@@ -93,24 +93,42 @@ object SharedAssets {
     // ------------------------------------------------------------------
 
     /**
+     * Pure access decision, unit-testable on the JVM. The Android-facing
+     * wrapper [canUseDirectSharedStorage] only gathers SDK/permission state
+     * and feeds it here — the policy lives in exactly one place:
+     *
+     *  - API 30+ (Android 11+): "All files access" granted in Settings
+     *    (MANAGE_EXTERNAL_STORAGE). Nothing else qualifies.
+     *  - API 29 (Android 10):    scoped storage with no declared legacy flag,
+     *    so direct paths are NEVER available here (SAF-only).
+     *  - API <= 28 (Android 9):  direct paths with WRITE_EXTERNAL_STORAGE.
+     */
+    internal fun accessDecision(
+        sdkInt: Int,
+        manageAllFilesGranted: Boolean,
+        legacyWriteGranted: Boolean,
+    ): Boolean = when {
+        sdkInt >= 30 -> manageAllFilesGranted
+        sdkInt == 29 -> false
+        else -> legacyWriteGranted
+    }
+
+    /**
      * True when the OS allows this app to use direct filesystem paths in
      * shared storage right now. Deliberately checks far more than a mere
      * "directory exists" — scoped storage lies about existence on some OEMs.
      */
     fun canUseDirectSharedStorage(context: android.content.Context): Boolean {
-        return if (android.os.Build.VERSION.SDK_INT >= 30) {
-            // Primary route on Android 11+: "All files access" granted in Settings.
+        val sdk = android.os.Build.VERSION.SDK_INT
+        val manageAll = if (sdk >= 30) {
             runCatching { android.os.Environment.isExternalStorageManager() }.getOrDefault(false)
-        } else if (android.os.Build.VERSION.SDK_INT == 29) {
-            // Scoped storage on 29: direct paths only with the legacy
-            // requestLegacyExternalStorage flag (not declared) — so no.
-            false
-        } else {
-            // Android <= 9: path access needs WRITE_EXTERNAL_STORAGE.
+        } else false
+        val legacyWrite = if (sdk < 29) {
             androidx.core.content.ContextCompat.checkSelfPermission(
                 context, android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        }
+        } else false
+        return accessDecision(sdk, manageAll, legacyWrite)
     }
 
     /**

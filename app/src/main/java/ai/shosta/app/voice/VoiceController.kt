@@ -3,6 +3,7 @@ package ai.shosta.app.voice
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -74,6 +75,11 @@ class VoiceController(
 
     val installState: StateFlow<VoiceInstallState> get() = packs.state
 
+    private val _importState = MutableStateFlow<VoiceImportState>(VoiceImportState.Idle)
+
+    /** State of a SAF "restore voice packs from folder" pass (Settings → Voice). */
+    val importState: StateFlow<VoiceImportState> = _importState.asStateFlow()
+
     // ------------------------------------------------------------------
     // settings
     // ------------------------------------------------------------------
@@ -120,36 +126,22 @@ class VoiceController(
      *  1) migrate any legacy app-private voice packs into the shared
      *     "Shosta AI" folder when the OS allows it (verify-then-delete),
      *  2) converge the shared manifest with the filesystem,
-     *  3) auto-initialize the STT/TTS engines for the installed packs so the
-     *     first voice tap is instant. Failures are logged and ignored; the
-     *     lazy path still works and would surface its own honest error.
+     *  3) re-detect installed packs so the UI reflects reality.
+     *
+     * It deliberately does NOT construct the sherpa-onnx engines: they are
+     * heavy (50–200 MB each) and the user may never touch voice this
+     * session. Detection is cheap (filesystem stats); engine construction
+     * happens lazily on first mic/speaker use and is cached per language.
      */
     fun migrateAndWarmUp() {
         runCatching { packs.migrateLegacyToSharedIfPossible() }
             .onFailure { android.util.Log.w("ShostaVoice", "voice migration failed", it) }
         runCatching { packs.reconcileManifest() }
             .onFailure { android.util.Log.w("ShostaVoice", "voice manifest reconcile failed", it) }
-        if (!packsReady()) return
-        synchronized(this@VoiceController) {
-            try {
-                if (recognizer == null) {
-                    recognizer = createRecognizer(currentLanguage())
-                    recognizerLanguage = currentLanguage()
-                    android.util.Log.i("ShostaVoice", "STT engine auto-initialized at startup")
-                }
-            } catch (t: Throwable) {
-                android.util.Log.w("ShostaVoice", "auto-init STT failed (lazy path unaffected)", t)
-            }
-            try {
-                if (tts == null) {
-                    tts = createTts(currentLanguage())
-                    ttsLanguage = currentLanguage()
-                    android.util.Log.i("ShostaVoice", "TTS engine auto-initialized at startup")
-                }
-            } catch (t: Throwable) {
-                android.util.Log.w("ShostaVoice", "auto-init TTS failed (lazy path unaffected)", t)
-            }
-        }
+        // Publish fresh detection to the UI (packsInstalled etc.) without
+        // touching the engines.
+        runCatching { refresh() }
+            .onFailure { android.util.Log.w("ShostaVoice", "voice detection refresh failed", it) }
     }
 
     /** True when the TTS packs (not STT) for the current language are installed. */
@@ -306,6 +298,40 @@ class VoiceController(
         if (_state.value.status == Status.ERROR) {
             _state.value = snapshot(Status.IDLE).copy(message = null)
         }
+    }
+
+    /**
+     * Restore voice packs from a user-picked SAF tree (e.g. the shared
+     * "Shosta AI" folder) instead of re-downloading. Copies are verified
+     * with the same layout rules as downloads before being swapped in.
+     * Works with All files access OFF — that is the whole point of SAF.
+     */
+    fun importVoicePacksFromTree(uri: Uri) {
+        scope.launch(Dispatchers.IO) {
+            _importState.value = VoiceImportState.Running(0, VoicePacks.ALL.size, "")
+            try {
+                val result = packs.importPacksFromTree(uri) { index, total, title ->
+                    _importState.value = VoiceImportState.Running(index, total, title)
+                }
+                runCatching { packs.reconcileManifest() }
+                    .onFailure { android.util.Log.w("ShostaVoice", "manifest reconcile after import failed", it) }
+                refresh()
+                _importState.value = VoiceImportState.Completed(
+                    imported = result.imported,
+                    alreadyPresent = result.alreadyPresent,
+                    failed = result.failed,
+                )
+            } catch (e: Exception) {
+                android.util.Log.w("ShostaVoice", "voice import failed", e)
+                _importState.value = VoiceImportState.Error(
+                    e.message ?: "Could not read the picked folder.",
+                )
+            }
+        }
+    }
+
+    fun clearVoiceImportState() {
+        _importState.value = VoiceImportState.Idle
     }
 
     // ------------------------------------------------------------------

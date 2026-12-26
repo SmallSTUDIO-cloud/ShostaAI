@@ -66,6 +66,7 @@ fun MainScreen(
     onPickModelFile: () -> Unit,
     onRequestSharedAccess: () -> Unit = {},
     onUseDiscoveredBrain: () -> Unit = {},
+    onImportVoicePacks: () -> Unit = {},
 ) {
     val state by modelVm.state.asComposeState()
     val messages by chatVm.messages.asComposeState()
@@ -76,6 +77,7 @@ fun MainScreen(
     val voiceState by chatVm.voiceState.asComposeState()
     val voiceInstallState by chatVm.voiceInstallState.asComposeState()
     val voiceTranscript by chatVm.voiceTranscript.asComposeState()
+    val voiceImportState by chatVm.voiceImportState.asComposeState()
 
     // Refresh the "packs installed" flag once a background install completes.
     LaunchedEffect(voiceInstallState) {
@@ -308,6 +310,8 @@ fun MainScreen(
                 onPickModelFile = onPickModelFile,
                 voiceState = voiceState,
                 voiceInstallState = voiceInstallState,
+                voiceImportState = voiceImportState,
+                onImportVoicePacks = onImportVoicePacks,
             )
         }
 

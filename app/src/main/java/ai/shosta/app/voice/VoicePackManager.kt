@@ -22,6 +22,9 @@ import ai.shosta.app.data.assets.AssetEntry
 import ai.shosta.app.data.assets.AssetKind
 import ai.shosta.app.data.assets.AssetManifest
 import ai.shosta.app.data.assets.SharedAssets
+import android.net.Uri
+import android.provider.DocumentsContract
+import android.util.Log
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -46,6 +49,28 @@ sealed interface VoiceInstallState {
     data object Completed : VoiceInstallState
     data class Error(val message: String) : VoiceInstallState
 }
+
+/** State of a SAF "restore voice packs from folder" pass. */
+sealed interface VoiceImportState {
+    data object Idle : VoiceImportState
+    data class Running(val packIndex: Int, val packCount: Int, val packTitle: String) : VoiceImportState
+    data class Completed(
+        /** Pack ids copied in this run. */
+        val imported: List<String>,
+        /** Pack ids already present locally (nothing copied). */
+        val alreadyPresent: List<String>,
+        /** Pack ids not found in the folder or failing verification. */
+        val failed: List<String>,
+    ) : VoiceImportState
+    data class Error(val message: String) : VoiceImportState
+}
+
+/** Raw result returned by [VoicePackManager.importPacksFromTree]. */
+data class VoiceImportResult(
+    val imported: List<String>,
+    val alreadyPresent: List<String>,
+    val failed: List<String>,
+)
 
 /**
  * Downloads + verifies + extracts the offline voice packs.
@@ -226,31 +251,169 @@ class VoicePackManager(private val app: Application) {
         }
     }
 
+    // ------------------------------------------------------------------
+    // SAF import: reuse packs from a user-picked folder without re-downloading
+    // ------------------------------------------------------------------
+
+    private class TreeEntry(val docId: String, val name: String, val isDir: Boolean, val size: Long)
+
+    private fun treeChildren(treeUri: Uri, parentDocId: String): List<TreeEntry> {
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val out = mutableListOf<TreeEntry>()
+        try {
+            app.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                ),
+                null, null, null,
+            )?.use { c ->
+                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                while (c.moveToNext()) {
+                    val id = if (idIdx >= 0) c.getString(idIdx) else null
+                    val name = if (nameIdx >= 0) c.getString(nameIdx) else null
+                    if (id.isNullOrEmpty() || name.isNullOrEmpty()) continue
+                    val mime = if (mimeIdx >= 0) c.getString(mimeIdx).orEmpty() else ""
+                    val size = if (sizeIdx >= 0) c.getLong(sizeIdx) else -1L
+                    out += TreeEntry(id, name, mime == DocumentsContract.Document.MIME_TYPE_DIR, size)
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("ShostaVoice", "tree query failed for $treeUri", e)
+            throw IOException(
+                "Could not read the picked folder (${e.message ?: e.javaClass.simpleName}). " +
+                    "Pick the folder once more, or pick the “Shosta AI” folder on shared storage.",
+            )
+        }
+        return out
+    }
+
+    /**
+     * Locate the document id of the folder that holds [spec]'s files inside
+     * the picked tree. Probes, in order:
+     *   1. `<tree>/voice/<installDirName>`  (the shared "Shosta AI" root)
+     *   2. `<tree>/<installDirName>`        (the voice folder itself)
+     *   3. the tree root itself             (a pack folder picked directly)
+     * Returns null when the pack is not there.
+     */
+    private fun findPackDirInTree(
+        treeUri: Uri,
+        spec: VoicePackSpec,
+        treeDocId: String,
+        rootKids: List<TreeEntry>,
+    ): String? {
+        rootKids.firstOrNull { it.isDir && it.name == SharedAssets.VOICE_SUBDIR }?.let { voice ->
+            treeChildren(treeUri, voice.docId)
+                .firstOrNull { it.isDir && it.name == spec.installDirName }
+                ?.let { return it.docId }
+        }
+        rootKids.firstOrNull { it.isDir && it.name == spec.installDirName }?.let { return it.docId }
+        if (rootKids.any { it.name == "tokens.txt" || it.name.endsWith(".onnx", ignoreCase = true) }) {
+            return treeDocId
+        }
+        return null
+    }
+
+    /** Recursively copy a SAF tree directory into [destDir]. */
+    private fun copyTreeDir(treeUri: Uri, dirDocId: String, destDir: File) {
+        if (!destDir.mkdirs() && !destDir.isDirectory) {
+            throw IOException("could not create ${destDir.absolutePath}")
+        }
+        for (child in treeChildren(treeUri, dirDocId)) {
+            val dest = File(destDir, child.name)
+            if (child.isDir) {
+                copyTreeDir(treeUri, child.docId, dest)
+            } else {
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, child.docId)
+                val input = app.contentResolver.openInputStream(docUri)
+                    ?: throw IOException("could not open ${child.name} in the picked folder")
+                input.use { src -> dest.outputStream().use { out -> src.copyTo(out, BUFFER) } }
+            }
+        }
+    }
+
+    /**
+     * Copy every missing voice pack from a user-picked SAF tree (e.g. the
+     * shared “Shosta AI” folder) into the active voice root, without
+     * re-downloading anything.
+     *
+     * Each pack is copied into a temp directory, verified with the same
+     * layout rules used for downloads, and only then renamed into place
+     * (verify-then-swap; a broken source never lands in the pack slot). An
+     * existing-but-broken destination is moved aside (.broken-import-*) and
+     * never deleted. Packs already installed are skipped. Works whether or
+     * not direct shared-storage access is granted — SAF is the fallback
+     * route Android cannot revoke once the user picks the folder.
+     */
+    fun importPacksFromTree(
+        treeUri: Uri,
+        onProgress: (packIndex: Int, packCount: Int, packTitle: String) -> Unit = { _, _, _ -> },
+    ): VoiceImportResult {
+        val imported = mutableListOf<String>()
+        val alreadyPresent = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        // Fail fast with one friendly error when the picked folder cannot be
+        // read at all, instead of marking every pack "failed".
+        val treeDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            ?: throw IOException("The picked folder cannot be read as a tree. Pick the folder again.")
+        val rootKids = treeChildren(treeUri, treeDocId)
+        // Sweep stale import temp dirs from previous interrupted runs.
+        root.listFiles()?.filter { it.isDirectory && it.name.startsWith(".tmp-import-") }
+            ?.forEach { deleteRecursively(it) }
+        VoicePacks.ALL.forEachIndexed { index, spec ->
+            if (isInstalled(spec)) {
+                alreadyPresent += spec.id
+                return@forEachIndexed
+            }
+            onProgress(index, VoicePacks.ALL.size, spec.title)
+            try {
+                val dirDocId = findPackDirInTree(treeUri, spec, treeDocId, rootKids)
+                if (dirDocId == null) {
+                    failed += spec.id
+                    return@forEachIndexed
+                }
+                val tmp = File(root, ".tmp-import-${spec.installDirName}-${System.nanoTime()}")
+                try {
+                    copyTreeDir(treeUri, dirDocId, tmp)
+                    if (!VoicePackLayout.isInstalledIn(tmp, spec)) {
+                        throw IOException("copied pack does not pass layout verification")
+                    }
+                    val dest = packDir(spec)
+                    if (dest.exists()) {
+                        val aside = File(root, ".broken-import-${spec.installDirName}-${System.nanoTime()}")
+                        if (!dest.renameTo(aside)) {
+                            throw IOException("existing ${dest.name} could not be moved aside")
+                        }
+                    }
+                    if (!tmp.renameTo(dest)) {
+                        throw IOException("could not place ${dest.name}")
+                    }
+                    recordInstalled(spec)
+                    imported += spec.id
+                } catch (e: Exception) {
+                    deleteRecursively(tmp)
+                    Log.w("ShostaVoice", "import of ${spec.id} failed", e)
+                    failed += spec.id
+                }
+            } catch (e: Exception) {
+                Log.w("ShostaVoice", "import of ${spec.id} failed", e)
+                failed += spec.id
+            }
+        }
+        return VoiceImportResult(imported, alreadyPresent, failed)
+    }
+
     fun packDir(spec: VoicePackSpec): File = File(root, spec.installDirName)
 
     /** True when every required file of [spec] is on disk and non-trivial. */
-    fun isInstalled(spec: VoicePackSpec): Boolean {
-        val raw = spec.rawFileName
-        if (raw != null) {
-            // Single-file pack: exact byte count is the integrity check.
-            val f = File(packDir(spec), raw)
-            return f.isFile && f.length() == spec.archiveBytes
-        }
-        val dir = packDir(spec)
-        if (!dir.isDirectory) return false
-        var onnx = 0
-        var files = 0
-        var tokens = false
-        dir.walkTopDown().maxDepth(4).forEach { f ->
-            if (f.isFile) {
-                files++
-                if (f.name == "tokens.txt") tokens = true
-                if (f.name.endsWith(".onnx", ignoreCase = true) && f.length() > 0L) onnx++
-            }
-        }
-        val tokensOk = if (spec.kind == VoicePackKind.LEXICON) true else tokens
-        return onnx >= spec.minOnnxFiles && files >= spec.minFiles && tokensOk
-    }
+    fun isInstalled(spec: VoicePackSpec): Boolean =
+        VoicePackLayout.isInstalledIn(packDir(spec), spec)
 
     fun missingPacks(lang: String): List<VoicePackSpec> =
         VoicePacks.forLanguage(lang).filterNot { isInstalled(it) }

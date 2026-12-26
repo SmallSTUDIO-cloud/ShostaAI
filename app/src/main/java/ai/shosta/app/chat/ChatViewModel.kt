@@ -155,6 +155,7 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
 
     val voiceState: StateFlow<VoiceController.UiState> get() = voiceController.state
     val voiceInstallState: StateFlow<VoiceInstallState> get() = voiceController.installState
+    val voiceImportState: StateFlow<ai.shosta.app.voice.VoiceImportState> get() = voiceController.importState
     val voiceTranscript: StateFlow<String?> get() = voiceController.transcript
 
     fun refreshVoiceState() = voiceController.refresh()
@@ -170,6 +171,8 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
     fun installVoicePacks() = voiceController.installPacks()
     fun cancelVoiceInstall() = voiceController.cancelInstall()
     fun uninstallVoicePacks() = voiceController.uninstallPacks()
+    fun importVoicePacksFromTree(uri: android.net.Uri) = voiceController.importVoicePacksFromTree(uri)
+    fun clearVoiceImportState() = voiceController.clearVoiceImportState()
     fun voiceTtsReady(): Boolean = voiceController.ttsReady()
 
     private fun personaDirective(): String =
@@ -473,8 +476,8 @@ class ChatViewModel(private val app: Application) : AndroidViewModel(app) {
         // before any user interaction; cheap (single ordered scan).
         // 0.2.0 auto token manager: poll free RAM every 20 s.
         // Shared assets: one-time legacy→shared voice migration, manifest
-        // reconciliation, and STT/TTS engine auto-init for installed packs.
-        // Runs on IO ahead of first use; failures stay lazy/non-fatal.
+        // reconciliation, and installed-pack detection. Engines are NOT
+        // loaded here — they initialize on first mic/speaker use.
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { voiceController.migrateAndWarmUp() }
                 .onFailure { Log.w("ShostaUI", "voice warm-up failed", it) }

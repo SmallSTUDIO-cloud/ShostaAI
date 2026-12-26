@@ -81,3 +81,26 @@ One clearly named folder on shared storage holds everything:
   probe-before-use + `mkdirs`/writable checks + JSON-free manifest.
 - Legacy-brain migration on very low storage — mitigated by size preflight
   and copy-then-verify-then-delete; failure keeps the private copy.
+
+## Amendment (2026-12-03, round 2)
+
+- **Engines stay out of startup RAM.** `VoiceController.migrateAndWarmUp()`
+  performs migration, manifest reconciliation and pack *detection* only; it
+  never constructs the sherpa-onnx recognizer/TTS. Engines initialize lazily
+  on first mic/speaker use (cached per language, released on language switch).
+- **SAF as a first-class reuse path.** `onFolderPicked` now SHA-verifies any
+  brain found in the picked tree — including a complete `.part` promoted to
+  the final name — before considering a download. The brain is reused with
+  zero re-download whenever the user re-picks (SAF grants cannot survive
+  uninstall; the re-pick is the one unavoidable act after reinstall). Voice
+  packs cannot be loaded from SAF URIs (sherpa-onnx needs real paths), so a
+  Settings action "Restore voice packs from folder" copies them from the
+  picked tree into the active voice root, verifying with the download
+  layout rules before swap (verify-then-swap; broken destinations are moved
+  aside, never deleted).
+- **Re-probe triggers rediscovery.** Returning from the Settings "All files
+  access" page while access transitions blocked → allowed re-runs startup
+  discovery, so the shared brain is reconnected instead of re-downloaded.
+- Access policy is pinned by `SharedAssets.accessDecision` (API 29 ⇒ never;
+  API 30+ ⇒ All files access; API ≤ 28 ⇒ WRITE_EXTERNAL_STORAGE) with JVM
+  unit tests; reinstall/revocation behaviour is pinned by Robolectric tests.
