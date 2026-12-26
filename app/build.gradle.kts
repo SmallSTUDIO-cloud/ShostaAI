@@ -81,6 +81,9 @@ android {
 
     buildFeatures {
         compose = true
+        // Generates BuildConfig.VERSION_NAME/VERSION_CODE so the crash
+        // diagnostics report the shipped version instead of a hardcoded string.
+        buildConfig = true
     }
 
     buildTypes {
